@@ -1,5 +1,5 @@
 name: OpsGlyph
-version: "0.4.2"
+version: "0.4.3"
 slug: opsglyph_demo
 description: Configure and view the OpsGlyph operations dashboard
 arch:

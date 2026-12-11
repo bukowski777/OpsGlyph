@@ -13,6 +13,12 @@ docker_local buildx build --builder "$context" --platform linux/arm64 --no-cache
     --load --iidfile "$stage/image" "$app"
 image=$(cat "$stage/image")
 [ "$(docker_local image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = 'linux/arm64' ]
+version=$(awk '$1 == "version:" {gsub(/["\047]/, "", $2); print $2; exit}' "$app/config.yaml")
+image_version=$(docker_local image inspect --format '{{index .Config.Labels "io.hass.version"}}' "$image")
+if [ -z "$version" ] || [ "$version" != "$image_version" ]; then
+    echo 'The Home Assistant image version must match config.yaml.' >&2
+    exit 1
+fi
 
 # A mismatched legacy CA and key must be recoverable without publishing a partial set.
 docker_local run --rm --network none --cap-drop ALL --security-opt no-new-privileges \

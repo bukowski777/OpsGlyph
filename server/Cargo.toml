@@ -1,7 +1,9 @@
 [package]
 name = "opsglyph-server"
-version = "0.3.0"
+version = "0.4.3"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/bukowski777/OpsGlyph"
 publish = false
 
 [dependencies]
