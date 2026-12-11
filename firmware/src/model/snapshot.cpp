@@ -450,20 +450,26 @@ bool read_projects(JsonVariantConst view, Snapshot& next) {
     const auto revision = view["revision"];
     const auto observation = view["observation"];
     if (!revision.is<std::uint32_t>() || !observation.is<std::uint64_t>() ||
-        items.size() == 0 || items.size() > next.projects.size()) {
+        items.isNull() || items.size() > next.projects.size()) {
         return false;
     }
+    next.projects_available = true;
     next.projects_revision = revision.as<std::uint32_t>();
     next.project_observation = observation.as<std::uint64_t>();
     SelectedSourceIds source_ids{};
     for (JsonObjectConst item : items) {
-        auto& project = next.projects[next.project_count++];
-        if (!copy_text(item["name"], project.name) || !copy_text(item["source"], project.source, true) ||
+        auto& project = next.projects[next.project_count];
+        if (!copy_text(item["id"], project.id) || !copy_text(item["name"], project.name) ||
+            !copy_text(item["source"], project.source, true) ||
             !item["health"].is<const char*>() || !item["required"].is<std::uint8_t>() ||
             !item["verified_required"].is<std::uint8_t>() || !item["total"].is<std::uint8_t>() ||
             !item["valid_for_s"].is<std::uint32_t>() || !item["coverage_for_s"].is<std::uint32_t>()) {
             return false;
         }
+        for (std::size_t index = 0; index < next.project_count; ++index) {
+            if (next.projects[index].id == project.id) return false;
+        }
+        ++next.project_count;
         project.required = item["required"].as<std::uint8_t>();
         project.verified_required = item["verified_required"].as<std::uint8_t>();
         project.total = item["total"].as<std::uint8_t>();

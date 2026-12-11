@@ -13,6 +13,7 @@ inline constexpr std::size_t max_history_points = 24;
 inline constexpr std::size_t max_incident_title_bytes = 80;
 inline constexpr std::size_t utc_minute_chars = sizeof("YYYY-MM-DD HH:MM") - 1;
 inline constexpr std::size_t max_target_name_bytes = 48;
+inline constexpr std::size_t max_project_id_bytes = 64;
 inline constexpr std::size_t max_projects = 3;
 inline constexpr std::uint64_t unknown_project_age_s = 86'401;
 inline constexpr std::size_t max_workflow_status_bytes = 40;
@@ -102,6 +103,7 @@ struct ProjectReading {
     std::uint8_t total = 0;
     std::uint32_t valid_for_s = 0;
     std::uint32_t coverage_for_s = 0;
+    std::array<char, max_project_id_bytes + 1> id{};
     std::array<char, max_target_name_bytes + 1> name{};
     std::array<char, 65> source{};
     std::array<char, utc_minute_chars + 1> observed_utc{};
@@ -120,6 +122,7 @@ struct Snapshot {
     std::uint16_t open_incidents = 0;
     std::uint64_t project_observation = 0;
     std::uint32_t projects_revision = 0;
+    bool projects_available = false;
     std::uint8_t project_count = 0;
     std::array<ProjectReading, max_projects> projects{};
     bool has_http = false;

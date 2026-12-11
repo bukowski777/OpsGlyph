@@ -8,7 +8,7 @@ build on another revision is not release evidence.
 Keep the Rust package version, Home Assistant app version, container label, tag,
 and release title aligned. Use SemVer tags with a `v` prefix.
 
-1. Publish `v0.4.3-rc.1` as a prerelease after backup, deployment, flash, and the
+1. Publish each `v0.4.3-rc.N` as a prerelease after backup, deployment, flash, and the
    initial authenticated smoke checks succeed on the named bench combination.
 2. Keep the candidate revision and artifacts unchanged during the 24-hour run.
    Record 20 bounded reconnects, health, memory, and recovery evidence outside
@@ -47,6 +47,12 @@ third-party package in the resolved target graph has no
 declared license or no packaged license text. Record an Alpine package database
 or SBOM from the final Home Assistant image separately; the Cargo inventory does
 not cover operating-system packages.
+
+Alongside the Cargo notices, copy the standard-library copyright document from
+the pinned Rust builder. Check the version inside the target's self-contained
+`libc.a` and include the matching musl notice, LLVM libunwind license, and
+applicable GCC runtime terms. Record the builder identity and target archive
+hashes with these materials.
 
 ## Release notes
 

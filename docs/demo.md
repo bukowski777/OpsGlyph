@@ -2,13 +2,13 @@
 
 ## Desktop replay
 
-Start the SDL/LVGL simulator with local fixtures. Pulse starts healthy, reports a synthetic incident after five seconds, and recovers after ten. Open Infra, Delivery and Events with the pointer or keyboard. Restart the simulator to repeat the sequence.
+Start the SDL/LVGL simulator with local fixtures. The system overview starts healthy, reports a synthetic incident after five seconds and recovers after ten. Open the sections with the pointer or keyboard. Restart the simulator to repeat the sequence.
 
 ```sh
 ./scripts/dev simulator
 ```
 
-The fixture path needs no network and displays “Local replay” and “DEMO”. Capture the 480 × 320 reference frames with `./scripts/dev simulator --capture .build/demo`.
+The fixture path needs no network and displays “Local replay” and “DEMO”. Run `./scripts/dev simulator --capture .build/demo` to exercise the two-project navigation with pointer and keyboard events and save the 480 × 320 frames. Open `multi-pulse.bmp` for the Projects home and `multi-infra.bmp` for Harbor Web's Infra section.
 
 ## Replay on the ESP32 bench
 

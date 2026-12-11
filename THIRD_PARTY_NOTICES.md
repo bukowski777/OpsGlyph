@@ -41,6 +41,11 @@ directory must contain a generated package manifest and the corresponding licens
 files for the actual `aarch64-unknown-linux-musl` graph. Run
 `scripts/generate-rust-notices` on the locked release revision to create it.
 
+The static ARM64 executable also incorporates code from the target toolchain.
+The 0.4.3 release notices contain Rust's standard-library attributions, the
+notice for the target sysroot's musl 1.2.5, the LLVM libunwind license, and the
+GCC license and runtime exception for startup and runtime objects.
+
 The Home Assistant app builds a container from Alpine Linux and installs runtime
 packages during image assembly. Alpine packages and the base image retain their
 own licenses. Preserve the package database or SBOM from the tested image with

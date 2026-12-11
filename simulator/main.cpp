@@ -210,6 +210,16 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
         if (!match) throw std::runtime_error(std::string("Missing visible label: ") + text);
         return match;
     };
+    const auto tap_label = [&](const char* text) {
+        auto* object = rendered(text);
+        if (lv_obj_is_clickable(lv_obj_get_parent(object))) {
+            object = lv_obj_get_parent(object);
+        }
+        lv_obj_update_layout(object);
+        lv_area_t bounds{};
+        lv_obj_get_coords(object, &bounds);
+        click_at(window, (bounds.x1 + bounds.x2) / 2, (bounds.y1 + bounds.y2) / 2);
+    };
     unsigned frames = 0;
     const auto save = [&](const char* name) {
         lv_refr_now(display);
@@ -323,6 +333,9 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     SnapshotState probe_only;
     require(probe_only.accept(probe_only_json, 10'000), "HTTP-only snapshot was rejected");
     scene.show_delivery(probe_only, 10'000);
+    rendered("Projects");
+    tap_label("System overview");
+    scene.select_view(View::infra);
     rendered("DEMO Web API");
     rendered("Responding");
     rendered("73 ms");
@@ -345,16 +358,14 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     save("events-http-clear");
 
     scene.select_view(View::overview);
+    tap_label("< Projects");
+    rendered("Projects");
+    tap_label("DEMO Web");
+    rendered("Overview");
     rendered("DEMO Web");
-    rendered("73 ms");
     save("pulse-single-project");
-    click_at(window, 156, 23);
-    rendered("Required verified  1 / 1   |   Assigned  1");
-    rendered("System");
-    click_at(window, 156, 23);
-    rendered("73 ms");
     scene.select_view(View::delivery);
-    rendered("No GitHub Actions source");
+    rendered("Details unavailable");
     require(!visible_label(root, "Latest GitHub Actions run"), "An unconfigured Delivery card claimed a run");
 
     Snapshot delivery;
@@ -483,8 +494,13 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     require(observed.accept(offline_incident, 2'000), "Incident fixture was rejected");
     observed.mark_offline();
     scene.show_delivery(observed, 16'000);
+    if (visible_label(root, "Projects")) {
+        tap_label("System overview");
+    }
+    scene.select_view(View::events);
     rendered("Offline  /  Cache 14s");
-    auto* severity = rendered("Earlier critical report");
+    auto* severity = visible_label(root, "Earlier critical report");
+    require(severity, "Offline incident lost the aggregate Events view after a generation boundary");
     auto* opened = rendered("Opened 2026-12-03 12:00 UTC");
     title = rendered(long_title);
     auto* source = rendered("Source: Web API");
@@ -653,6 +669,7 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
 
     Snapshot grouped;
     require(opsglyph::parse_snapshot(healthy_json, grouped), "Project view base fixture was rejected");
+    grouped.projects_available = true;
     grouped.projects_revision = 1;
     grouped.project_count = 3;
     auto& service = grouped.projects[0];
@@ -679,25 +696,30 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     rendered("Incident");
     rendered("Unknown");
     save("projects");
-    click_at(window, 250, 161);
+    tap_label("DEMO Infrastructure");
     rendered("DEMO Infrastructure");
-    rendered("Signal source: Edge node");
-    rendered("Last observation 2026-12-03 12:00 UTC");
-    save("project-focus");
-    scene.show_snapshot(grouped, {true, true, 180, true, false, 31});
-    rendered("Signal source: Edge node");
+    rendered("Overview");
     rendered("Incident");
-    rendered("Last required coverage  2 / 2   |   Assigned  2");
+    rendered("Verified 2/2 / Assigned 2");
+    rendered("Observed 2026-12-03 12:00 UTC");
+    save("project-focus");
+    scene.select_view(View::infra);
+    rendered("Details unavailable");
+    scene.select_view(View::delivery);
+    rendered("Details unavailable");
+    scene.select_view(View::overview);
+    scene.show_snapshot(grouped, {true, true, 180, true, false, 31});
+    rendered("Incident");
     scene.show_snapshot(grouped, {true, true, 240, true, false, 90});
-    rendered("Last reported source: Edge node");
     rendered("Unknown");
     require(!visible_label(root, "Incident"), "An expired project signalled a current incident");
     save("project-stale");
-    click_at(window, 156, 23);
+    tap_label("< Projects");
     rendered("DEMO Storefront");
-    click_at(window, 156, 23);
+    tap_label("System overview");
     rendered("System health");
-    click_at(window, 156, 23);
+    tap_label("< Projects");
+    tap_label("DEMO Deployment");
     rendered("DEMO Deployment");
 
     scene.select(2);
@@ -707,47 +729,99 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     Snapshot portfolio;
     require(opsglyph::parse_snapshot(read_fixture(fixtures / "project-views.json"), portfolio),
             "The grouped screen fixture was rejected");
-    const auto tap_label = [&](const char* text) {
-        auto* object = rendered(text);
-        lv_obj_update_layout(object);
-        lv_area_t bounds{};
-        lv_obj_get_coords(object, &bounds);
-        click_at(window, (bounds.x1 + bounds.x2) / 2, (bounds.y1 + bounds.y2) / 2);
-    };
     const opsglyph::DeliveryStatus project_replay{false, false, 0, true, true};
     scene.select_view(View::overview);
     scene.show_snapshot(portfolio, project_replay);
     rendered("Projects");
     rendered("Local replay");
-    rendered("1 needs attention");
+    rendered("2 projects");
     lv_obj_update_layout(root);
-    lv_area_t urgent{}, nominal{};
-    lv_obj_get_coords(rendered("QRProducer"), &urgent);
-    lv_obj_get_coords(rendered("EverPro"), &nominal);
-    require(urgent.y1 < nominal.y1, "The confirmed project incident must lead Pulse");
+    lv_area_t incident_project{}, healthy_project{};
+    lv_obj_get_coords(rendered("Harbor Web"), &incident_project);
+    lv_obj_get_coords(rendered("Sky API"), &healthy_project);
+    require(incident_project.y1 < healthy_project.y1,
+            "Projects home did not prioritize the incident over the healthy project");
+    scene.show_snapshot(portfolio, {true, false, 0, true, false, opsglyph::unknown_project_age_s});
+    rendered("Online  /  Unknown age");
+    rendered("Status unverified");
+    require(!visible_label(root, "No active signals"), "Unknown project data claimed no active signals");
+    scene.show_snapshot(portfolio, project_replay);
+    lv_mem_monitor_t before_home_polls{};
+    lv_mem_monitor(&before_home_polls);
+    for (std::size_t index = 0; index < 32; ++index) scene.show_snapshot(portfolio, project_replay);
+    lv_mem_monitor_t after_home_polls{};
+    lv_mem_monitor(&after_home_polls);
+    require(after_home_polls.free_size == before_home_polls.free_size &&
+                after_home_polls.free_biggest_size == before_home_polls.free_biggest_size,
+            "Projects home polling reallocated or fragmented the LVGL pool");
     save("multi-pulse");
-    tap_label("QRProducer");
-    rendered("Project sources");
-    rendered("QRProducer HTTPS");
-    rendered("HTTP 503");
-    require(!visible_label(root, "deploy-vps.yml"), "Focus mixed projects' sources");
-    save("multi-focus");
-    scene.select_view(View::infra);
-    rendered("HTTP 503");
+
+    auto* sky_row = lv_obj_get_parent(rendered("Sky API"));
+    auto* project_group = lv_obj_get_group(sky_row);
+    require(project_group, "Project rows are absent from keyboard navigation");
+    lv_group_focus_obj(sky_row);
+    press(window, SDLK_RETURN);
+    rendered("Overview");
+    require(!visible_label(root, "Harbor Web"), "Keyboard project activation did not enter project scope");
+    tap_label("< Projects");
+    rendered("2 projects");
+
+    // Regression: activating Infra after opening a project must keep that project selected.
+    tap_label("Sky API");
+    click(window, 1);
     rendered("200 / 73 ms");
+    rendered("Healthy");
+    rendered(LV_SYMBOL_DOWN);
+    require(!visible_label(root, "Harbor Web"),
+            "Opening Sky API then Infra returned to the all-projects screen");
+
+    auto reordered_portfolio = portfolio;
+    std::swap(reordered_portfolio.projects[0], reordered_portfolio.projects[1]);
+    std::strcpy(reordered_portfolio.generation.data(), "demo-projects-reordered");
+    scene.show_snapshot(reordered_portfolio, project_replay);
+    rendered("Sky API");
+    rendered("200 / 73 ms");
+    require(!visible_label(root, "Harbor Web"),
+            "A generation boundary rebound project focus to the same array index");
+
+    tap_label("Sky API");
+    rendered("Switch project");
+    save("project-switcher");
+    tap_label("Harbor Web");
+    rendered("Infrastructure");
+    rendered("Harbor Web check");
+    rendered("HTTP 503");
+    require(!visible_label(root, "release-demo.yml"), "Focus mixed projects' sources");
+    save("multi-focus");
+    require(!visible_label(root, "200 / 73 ms"), "Infra mixed two projects");
     save("multi-infra");
     scene.select_view(View::delivery);
-    rendered("Latest deployments");
+    rendered("Delivery");
     rendered("No GitHub source");
+    require(!visible_label(root, "Run passed"), "Delivery mixed two projects");
+    tap_label("Harbor Web");
+    rendered("Switch project");
+    tap_label("Sky API");
+    rendered("Delivery");
     rendered("Run passed");
-    rendered("12-11 09:00 UTC");
-    verify_before(rendered("EverPro"), rendered("QRProducer"), "Delivery used service-health order");
+    rendered("Healthy");
+    require(!visible_label(root, "Harbor Web"), "Project switch did not preserve Delivery scope");
     save("multi-delivery");
     scene.select_view(View::events);
-    rendered("QRProducer");
+    tap_label("Sky API");
+    tap_label("Harbor Web");
+    rendered("Events");
+    rendered("Harbor Web");
+    rendered("Incident");
     rendered("Opened 2026-12-11 09:04 UTC");
-    require(!visible_label(root, "EverPro HTTPS"), "Events attributed QRProducer's incident to EverPro");
+    require(!visible_label(root, "Sky API check"), "Events attributed Harbor Web's incident to Sky API");
     save("multi-events");
+    tap_label("< Projects");
+    rendered("Sky API");
+    rendered("Harbor Web");
+    require(!visible_label(root, "Infra"), "Project section tabs remained on the Projects home");
+    tap_label("Harbor Web");
+    scene.select_view(View::events);
 
     scene.show_snapshot(portfolio, {true, false, 46, true, false, 46});
     rendered("Earlier report");
@@ -756,31 +830,80 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     scene.select_view(View::delivery);
     scene.show_snapshot(portfolio, {false, false, 1, true, false, 1});
     require(!visible_label(root, "Run passed"), "An offline run was shown as current");
+    rendered("Unknown");
+
+    auto no_projects = portfolio;
+    no_projects.project_count = 0;
+    ++no_projects.projects_revision;
+    scene.show_snapshot(no_projects, project_replay);
+    rendered("Projects");
+    rendered("No projects yet");
+    rendered("System overview");
+    require(!visible_label(root, "Infra"), "An empty Projects home exposed project section tabs");
+    auto legacy = no_projects;
+    legacy.projects_available = false;
+    scene.show_snapshot(legacy, project_replay);
+    rendered("System health");
+    require(!visible_label(root, "No projects yet"), "A legacy snapshot was presented as an empty grouped view");
 
     auto single_project = portfolio;
     single_project.project_count = 1;
     ++single_project.projects_revision;
     scene.select_view(View::overview);
     scene.show_snapshot(single_project, project_replay);
-    rendered("Project health");
+    rendered("Projects");
+    rendered("1 project");
+    tap_label("Sky API");
+    rendered("Overview");
     rendered("2 / 2 sources fresh");
     save("single-pulse");
-    tap_label("Project details");
-    rendered("Project sources");
-    rendered("deploy-vps.yml");
-    save("single-focus");
     scene.select_view(View::infra);
-    rendered("Responding");
-    rendered("73 ms");
+    rendered("Infrastructure");
+    rendered("200 / 73 ms");
     save("single-infra");
     scene.select_view(View::delivery);
-    rendered("Latest deployment");
+    rendered("Delivery");
     rendered("Updated 2026-12-11 09:00 UTC");
     save("single-delivery");
     scene.select_view(View::events);
     rendered("No open incidents");
-    require(!visible_label(root, "QRProducer HTTPS"), "Single Events used aggregate incidents");
+    require(!visible_label(root, "Harbor Web check"), "Single Events used aggregate incidents");
     save("single-events");
+
+    auto long_name = single_project;
+    ++long_name.projects_revision;
+    constexpr char long_project_name[] = "DEMO Observatory API with long project name";
+    std::strcpy(long_name.projects[0].name.data(), long_project_name);
+    scene.show_snapshot(long_name, project_replay);
+    tap_label("< Projects");
+    click_at(window, 250, 83);
+    rendered("Overview");
+    auto* selector_chevron = rendered(LV_SYMBOL_DOWN);
+    auto* selector_button = lv_obj_get_parent(selector_chevron);
+    lv_obj_t* selector_name = nullptr;
+    for (std::uint32_t index = 0; index < lv_obj_get_child_count(selector_button); ++index) {
+        auto* child = lv_obj_get_child(selector_button, index);
+        if (lv_obj_check_type(child, &lv_label_class) && child != selector_chevron) {
+            selector_name = child;
+            break;
+        }
+    }
+    require(selector_name, "Long project name is absent from the selector");
+    lv_obj_t* selector_status = nullptr;
+    for (std::uint32_t index = 0; index < lv_obj_get_child_count(root); ++index) {
+        auto* child = lv_obj_get_child(root, index);
+        if (lv_obj_check_type(child, &lv_label_class) && std::string_view(lv_label_get_text(child)) == "Healthy") {
+            selector_status = child;
+            break;
+        }
+    }
+    require(selector_status, "Project active status is not visible beside the selector");
+    lv_area_t name_area{}, chevron_area{}, status_area{};
+    lv_obj_get_coords(selector_name, &name_area);
+    lv_obj_get_coords(selector_chevron, &chevron_area);
+    lv_obj_get_coords(selector_status, &status_area);
+    require(name_area.x2 < chevron_area.x1 && chevron_area.x2 < status_area.x1,
+            "A long project name obscured the selector chevron or active status");
 
     auto host_only = single_project;
     auto& owner = host_only.projects[0];
@@ -814,6 +937,22 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     rendered("No sources assigned");
     save("unconfigured-events");
 
+    scene.show_snapshot(portfolio, project_replay);
+    tap_label("Sky API");
+    scene.select_view(View::infra);
+    lv_refr_now(display);
+    lv_mem_monitor_t before_project_polls{};
+    lv_mem_monitor(&before_project_polls);
+    for (std::size_t index = 0; index < 32; ++index) {
+        scene.show_snapshot(portfolio, project_replay);
+        lv_refr_now(display);
+    }
+    lv_mem_monitor_t after_project_polls{};
+    lv_mem_monitor(&after_project_polls);
+    require(after_project_polls.free_size == before_project_polls.free_size &&
+                after_project_polls.free_biggest_size == before_project_polls.free_biggest_size,
+            "Project polling reallocated or fragmented the LVGL pool");
+
     std::array<double, 90> samples{};
     for (std::size_t index = 0; index < samples.size(); ++index) {
         const auto before = Clock::now();
@@ -833,6 +972,10 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
               << " shared view updates, p95 " << p95 << " ms\n";
     require(p95 <= 100, "Desktop redraw exceeded its p95 budget of 100 ms");
 
+    scene.show_snapshot(portfolio, project_replay);
+    tap_label("Sky API");
+    rendered("Overview");
+    rendered("Sky API");
     std::size_t largest_floor = startup_heap.free_biggest_size;
     for (std::size_t index = 0; index < samples.size(); ++index) {
         const auto before = Clock::now();
@@ -848,6 +991,7 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     std::cout << "SDL projects: " << samples.size() << " single and multi-project redraws, p95 "
               << samples[85] << " ms, smallest largest LVGL block " << largest_floor << " B\n";
     require(samples[85] <= 100, "Project redraw exceeded its p95 budget of 100 ms");
+    require(largest_floor >= 12'096, "Project navigation reduced the largest LVGL block below baseline");
 }
 
 struct Options {

@@ -6,38 +6,38 @@
   "mode": "demo",
   "summary": {"health": "critical", "fresh": 3, "total": 3, "open_incidents": 1},
   "targets": [
-    {"id": "demo-everpro", "name": "EverPro HTTPS", "kind": "http", "health": "ok", "freshness": "fresh", "observed_at": "2026-12-11T09:05:00Z", "ttl_s": 60, "metrics": {"latency_ms": 73}},
-    {"id": "demo-deploy", "name": "deploy-vps.yml", "kind": "github", "health": "ok", "freshness": "fresh", "observed_at": "2026-12-11T09:05:00Z", "ttl_s": 90, "metrics": {"collection_status": "current", "workflow": {"status": "completed", "conclusion": "success", "duration_s": 123, "branch": "main", "updated_at": "2026-12-11T09:00:00Z"}}},
-    {"id": "demo-qr", "name": "QRProducer HTTPS", "kind": "http", "health": "critical", "freshness": "fresh", "observed_at": "2026-12-11T09:05:00Z", "ttl_s": 45, "metrics": {"latency_ms": null}}
+    {"id": "demo-sky-http", "name": "Sky API check", "kind": "http", "health": "ok", "freshness": "fresh", "observed_at": "2026-12-11T09:05:00Z", "ttl_s": 60, "metrics": {"latency_ms": 73}},
+    {"id": "demo-release-workflow", "name": "release-demo.yml", "kind": "github", "health": "ok", "freshness": "fresh", "observed_at": "2026-12-11T09:05:00Z", "ttl_s": 90, "metrics": {"collection_status": "current", "workflow": {"status": "completed", "conclusion": "success", "duration_s": 123, "branch": "main", "updated_at": "2026-12-11T09:00:00Z"}}},
+    {"id": "demo-harbor-http", "name": "Harbor Web check", "kind": "http", "health": "critical", "freshness": "fresh", "observed_at": "2026-12-11T09:05:00Z", "ttl_s": 45, "metrics": {"latency_ms": null}}
   ],
   "incidents": [
-    {"id": "demo-http-503", "target_id": "demo-qr", "severity": "critical", "title": "QRProducer HTTPS HTTP check failed", "opened_at": "2026-12-11T09:04:00Z"}
+    {"id": "demo-http-503", "target_id": "demo-harbor-http", "severity": "critical", "title": "Harbor Web check HTTP check failed", "opened_at": "2026-12-11T09:04:00Z"}
   ],
   "projects": {
     "revision": 7,
     "observation": 4,
     "items": [
       {
-        "id": "demo-everpro-project", "name": "EverPro", "glyph": "pulse",
+        "id": "demo-sky-project", "name": "Sky API", "glyph": "pulse",
         "health": "ok", "required": 1, "verified_required": 1, "total": 2,
         "valid_for_s": 60, "coverage_for_s": 60, "source": null, "observed_at": null,
         "details": {
           "fresh": 2, "fresh_for_s": 60, "missing": 0, "open_incidents": 0,
-          "http": {"id": "demo-everpro", "name": "EverPro HTTPS", "health": "ok", "valid_for_s": 60, "status": 200, "latency_ms": 73, "last_success_at": "2026-12-11T09:05:00Z"},
+          "http": {"id": "demo-sky-http", "name": "Sky API check", "health": "ok", "valid_for_s": 60, "status": 200, "latency_ms": 73, "last_success_at": "2026-12-11T09:05:00Z"},
           "host": null,
-          "delivery": {"id": "demo-deploy", "name": "deploy-vps.yml", "valid_for_s": 90, "collection_status": "current", "workflow": {"status": "completed", "conclusion": "success", "branch": "main", "updated_at": "2026-12-11T09:00:00Z"}},
+          "delivery": {"id": "demo-release-workflow", "name": "release-demo.yml", "valid_for_s": 90, "collection_status": "current", "workflow": {"status": "completed", "conclusion": "success", "branch": "main", "updated_at": "2026-12-11T09:00:00Z"}},
           "incident": null
         }
       },
       {
-        "id": "demo-qr-project", "name": "QRProducer", "glyph": "grid",
+        "id": "demo-harbor-project", "name": "Harbor Web", "glyph": "grid",
         "health": "critical", "required": 1, "verified_required": 1, "total": 1,
-        "valid_for_s": 45, "coverage_for_s": 45, "source": "QRProducer HTTPS", "observed_at": "2026-12-11T09:05:00Z",
+        "valid_for_s": 45, "coverage_for_s": 45, "source": "Harbor Web check", "observed_at": "2026-12-11T09:05:00Z",
         "details": {
           "fresh": 1, "fresh_for_s": 45, "missing": 0, "open_incidents": 1,
-          "http": {"id": "demo-qr", "name": "QRProducer HTTPS", "health": "critical", "valid_for_s": 45, "status": 503, "latency_ms": null, "last_success_at": "2026-12-11T09:03:00Z"},
+          "http": {"id": "demo-harbor-http", "name": "Harbor Web check", "health": "critical", "valid_for_s": 45, "status": 503, "latency_ms": null, "last_success_at": "2026-12-11T09:03:00Z"},
           "host": null, "delivery": null,
-          "incident": {"name": "QRProducer HTTPS", "kind": "http", "opened_at": "2026-12-11T09:04:00Z", "valid_for_s": 45}
+          "incident": {"name": "Harbor Web check", "kind": "http", "opened_at": "2026-12-11T09:04:00Z", "valid_for_s": 45}
         }
       }
     ]

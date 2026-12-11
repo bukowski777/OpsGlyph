@@ -55,7 +55,6 @@ private:
         lv_obj_t* name;
         lv_obj_t* detail;
         lv_obj_t* health;
-        lv_obj_t* time;
         std::size_t project_index = max_projects;
     };
 
@@ -63,20 +62,17 @@ private:
     lv_group_t* input_group_;
     lv_obj_t* scope_button_;
     lv_obj_t* scope_label_;
+    lv_obj_t* project_selector_button_;
+    lv_obj_t* project_selector_label_;
     lv_obj_t* project_list_;
-    lv_obj_t* project_detail_;
+    lv_obj_t* system_entry_;
     lv_obj_t* project_heading_;
     lv_obj_t* project_context_;
     lv_obj_t* project_footer_;
     std::array<ProjectRow, max_projects> project_rows_{};
     std::optional<std::size_t> focused_project_;
-    bool project_list_selected_ = true;
+    bool project_selector_open_ = false;
     bool system_view_selected_ = false;
-    lv_obj_t* project_name_;
-    lv_obj_t* project_health_;
-    lv_obj_t* project_coverage_;
-    lv_obj_t* project_source_;
-    lv_obj_t* project_observed_;
     lv_obj_t* mode_;
     lv_obj_t* connection_;
     lv_obj_t* system_page_ = nullptr;

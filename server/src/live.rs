@@ -1263,8 +1263,8 @@ mod tests {
         };
         let targets = [
             target(
-                "everpro",
-                "EverPro HTTPS",
+                "sky-http",
+                "Sky API check",
                 "http",
                 30,
                 Verdict::Good,
@@ -1274,7 +1274,7 @@ mod tests {
             ),
             target(
                 "deploy",
-                "deploy-vps.yml",
+                "release-demo.yml",
                 "github",
                 90,
                 Verdict::Warn,
@@ -1282,13 +1282,13 @@ mod tests {
                     "workflow": {
                         "status":"completed","conclusion":"failure","branch":"main",
                         "updated_at":"2026-12-11T09:00:00Z",
-                        "url":"https://github.com/example/project/actions/runs/12"
+                        "url":"https://example.com/actions/runs/12"
                     }
                 }),
             ),
             target(
-                "qr",
-                "QRProducer HTTPS",
+                "harbor-http",
+                "Harbor Web check",
                 "http",
                 60,
                 Verdict::Bad,
@@ -1297,20 +1297,20 @@ mod tests {
                 }),
             ),
         ];
-        let everpro = serde_json::from_value(json!({
-            "id":"everpro","name":"EverPro","glyph":"pulse",
-            "sources":[{"id":"everpro","required":true},{"id":"deploy","required":false}],
+        let sky = serde_json::from_value(json!({
+            "id":"sky","name":"Sky API","glyph":"pulse",
+            "sources":[{"id":"sky-http","required":true},{"id":"deploy","required":false}],
         }))
         .unwrap();
-        let qrproducer = serde_json::from_value(json!({
-            "id":"qr","name":"QRProducer","glyph":"grid",
-            "sources":[{"id":"qr","required":true}],
+        let harbor = serde_json::from_value(json!({
+            "id":"harbor","name":"Harbor Web","glyph":"grid",
+            "sources":[{"id":"harbor-http","required":true}],
         }))
         .unwrap();
 
-        let first = project_summary(&everpro, &targets, now, 0).unwrap();
-        let second = project_summary(&qrproducer, &targets, now, 0).unwrap();
-        assert_eq!(first["details"]["http"]["id"], "everpro");
+        let first = project_summary(&sky, &targets, now, 0).unwrap();
+        let second = project_summary(&harbor, &targets, now, 0).unwrap();
+        assert_eq!(first["details"]["http"]["id"], "sky-http");
         assert_eq!(first["details"]["http"]["status"], 200);
         assert_eq!(first["health"], "ok");
         assert_eq!(first["details"]["fresh"], 2);
@@ -1328,14 +1328,14 @@ mod tests {
         assert_eq!(second["details"]["http"]["status"], 503);
         assert!(second["details"]["delivery"].is_null());
         assert_eq!(second["details"]["open_incidents"], 1);
-        assert_eq!(second["details"]["incident"]["name"], "QRProducer HTTPS");
+        assert_eq!(second["details"]["incident"]["name"], "Harbor Web check");
         assert_eq!(second["details"]["incident"]["valid_for_s"], 60);
         assert_eq!(
-            project_summary(&everpro, &targets, now, 31).unwrap()["details"]["fresh"],
+            project_summary(&sky, &targets, now, 31).unwrap()["details"]["fresh"],
             1
         );
         assert_eq!(
-            project_summary(&qrproducer, &targets, now, 61).unwrap()["details"]["open_incidents"],
+            project_summary(&harbor, &targets, now, 61).unwrap()["details"]["open_incidents"],
             1
         );
         assert!(

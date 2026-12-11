@@ -78,12 +78,6 @@ bool current_project_data(DeliveryStatus delivery, std::uint32_t valid_for_s) {
            delivery.project_age_seconds < valid_for_s;
 }
 
-bool has_project_details(const Snapshot& snapshot) {
-    return snapshot.project_count != 0 &&
-           std::all_of(snapshot.projects.begin(), snapshot.projects.begin() + snapshot.project_count,
-                       [](const ProjectReading& project) { return project.details.available; });
-}
-
 Tone project_tone(const ProjectReading& project, DeliveryStatus delivery) {
     if (current_project_data(delivery, project.valid_for_s)) {
         switch (project.health) {
@@ -205,7 +199,7 @@ std::uint32_t run_color(RunResult result) {
 }
 
 const char* missing_source(const ProjectDetails& details, const char* absent) {
-    return details.missing ? "Details unavailable" : absent;
+    return !details.available || details.missing ? "Details unavailable" : absent;
 }
 
 const char* incident_cause(const ProjectIncident& report) {
@@ -270,7 +264,7 @@ Overview::Overview(lv_obj_t* root, lv_group_t* input_group) : root_(root), input
     lv_obj_center(mode_);
     rectangle(root, margin, 43, 456, 1, border);
 
-    constexpr std::array names{"Pulse", "Infra", "Delivery", "Events"};
+    constexpr std::array names{"Overview", "Infra", "Delivery", "Events"};
     for (std::size_t index = 0; index < names.size(); ++index) {
         auto* button = nav_[index] = lv_button_create(root);
         lv_obj_set_pos(button, margin + static_cast<int>(index) * 114, 268);
@@ -308,15 +302,20 @@ void Overview::create_project_views(lv_obj_t* root, lv_group_t* input_group) {
         return button;
     };
 
-    scope_button_ = add_button(root, 119, 2, 92, 40);
-    scope_label_ = label(scope_button_, 0, 0, "System");
-    truncate(scope_label_, 78);
+    scope_button_ = add_button(root, margin, 47, 96, 40);
+    scope_label_ = label(scope_button_, 0, 0, "< Projects");
+    truncate(scope_label_, 82);
     lv_obj_set_style_text_align(scope_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(scope_label_);
 
+    project_selector_button_ = add_button(root, 116, 47, 250, 40);
+    project_selector_label_ = label(project_selector_button_, 12, 12, "Project");
+    truncate(project_selector_label_, 190);
+    label(project_selector_button_, 222, 12, LV_SYMBOL_DOWN, &lv_font_montserrat_14, muted);
+
     project_list_ = rectangle(root, 0, 45, display_width, 218, background);
     project_heading_ = label(project_list_, margin, 9, "Projects", &lv_font_montserrat_20);
-    project_context_ = label(project_list_, 256, 12, "", &lv_font_montserrat_14, muted);
+    project_context_ = label(root, 256, 57, "", &lv_font_montserrat_14, muted);
     truncate(project_context_, 212);
     lv_obj_set_style_text_align(project_context_, LV_TEXT_ALIGN_RIGHT, 0);
     project_footer_ = label(project_list_, margin, 196, "", &lv_font_montserrat_14, muted);
@@ -333,54 +332,40 @@ void Overview::create_project_views(lv_obj_t* root, lv_group_t* input_group) {
         row.detail = label(row.button, 53, 30, "", &lv_font_montserrat_14, muted);
         row.health = label(row.button, 310, 12, "", &lv_font_montserrat_20);
         truncate(row.health, 126);
-        row.time = label(row.button, 287, 31, "", &lv_font_montserrat_14, muted);
-        truncate(row.time, 155);
-        lv_obj_set_style_text_align(row.time, LV_TEXT_ALIGN_RIGHT, 0);
     }
 
-    project_detail_ = panel(root, margin, 50, 456, 206);
-    project_name_ = label(project_detail_, 14, 12, "", &lv_font_montserrat_20);
-    truncate(project_name_, 428);
-    project_health_ = label(project_detail_, 14, 44, "", &lv_font_montserrat_28);
-    project_coverage_ = label(project_detail_, 14, 89, "", &lv_font_montserrat_14, muted);
-    project_source_ = label(project_detail_, 14, 126, "");
-    truncate(project_source_, 428);
-    project_observed_ = label(project_detail_, 14, 158, "", &lv_font_montserrat_14, muted);
+    system_entry_ = add_button(project_list_, margin, 178, 456, 34);
+    label(system_entry_, 14, 8, "System overview", &lv_font_montserrat_14);
 }
 
 void Overview::open_project_view(lv_event_t* event) {
     auto& overview = *static_cast<Overview*>(lv_event_get_user_data(event));
     const auto* clicked = lv_event_get_target_obj(event);
-    if (has_project_details(overview.snapshot_)) {
-        if (clicked == overview.scope_button_) {
-            if (overview.focused_project_) {
-                overview.focused_project_.reset();
-            } else {
-                overview.system_view_selected_ = !overview.system_view_selected_;
-            }
-        } else {
-            for (const auto& row : overview.project_rows_) {
-                if (clicked == row.button && row.project_index < overview.snapshot_.project_count) {
-                    overview.focused_project_ = row.project_index;
-                    break;
-                }
-            }
-        }
-        overview.show_selected();
-        return;
-    }
     if (clicked == overview.scope_button_) {
-        if (overview.focused_project_) {
-            overview.focused_project_.reset();
-        } else if (overview.snapshot_.project_count == 1) {
-            overview.focused_project_ = 0;
-        } else {
-            overview.project_list_selected_ = !overview.project_list_selected_;
-        }
+        overview.focused_project_.reset();
+        overview.project_selector_open_ = false;
+        overview.system_view_selected_ = false;
+        overview.select(View::overview);
+        return;
+    } else if (clicked == overview.project_selector_button_) {
+        overview.project_selector_open_ = !overview.project_selector_open_;
+    } else if (clicked == overview.system_entry_) {
+        overview.focused_project_.reset();
+        overview.project_selector_open_ = false;
+        overview.system_view_selected_ = true;
+        overview.select(View::overview);
+        return;
     } else {
-        for (std::size_t index = 0; index < overview.snapshot_.project_count; ++index) {
-            if (clicked == overview.project_rows_[index].button) {
-                overview.focused_project_ = index;
+        for (const auto& row : overview.project_rows_) {
+            if (clicked == row.button && row.project_index < overview.snapshot_.project_count) {
+                const bool preserve_section = overview.project_selector_open_;
+                overview.focused_project_ = row.project_index;
+                overview.project_selector_open_ = false;
+                overview.system_view_selected_ = false;
+                if (!preserve_section) {
+                    overview.select(View::overview);
+                    return;
+                }
                 break;
             }
         }
@@ -389,63 +374,72 @@ void Overview::open_project_view(lv_event_t* event) {
 }
 
 void Overview::show_projects() {
-    const bool current = delivery_.has_snapshot && (delivery_.online || delivery_.local_replay);
-    const auto source_current = [this, current](const ProjectReading& project) {
-        return current && delivery_.project_age_seconds < project.valid_for_s;
-    };
-    if (focused_project_) {
-        const auto& project = snapshot_.projects[*focused_project_];
-        const auto tone = project_tone(project, delivery_);
-        lv_label_set_text(project_name_, project.name.data());
-        lv_label_set_text_static(project_health_, tone.label);
-        lv_obj_set_style_text_color(project_health_, lv_color_hex(tone.color), 0);
-        const bool current_coverage = current &&
-            (project.verified_required == 0 || delivery_.project_age_seconds < project.coverage_for_s);
-        lv_label_set_text_fmt(project_coverage_, current_coverage ? "Required verified  %u / %u   |   Assigned  %u"
-                                                                 : "Last required coverage  %u / %u   |   Assigned  %u",
-                              static_cast<unsigned>(project.verified_required), static_cast<unsigned>(project.required),
-                              static_cast<unsigned>(project.total));
-        if (project.source[0] != '\0') {
-            const bool current_signal = source_current(project) ||
-                (current && project.valid_for_s == 0 && current_coverage);
-            lv_label_set_text_fmt(project_source_, current_signal ? "Signal source: %s" : "Last reported source: %s",
-                                  project.source.data());
-        } else {
-            const char* message = current && project.required == 0 ? "No required sources" :
-                source_current(project) && project.health == Health::ok ? "No active signals" :
-                "Current status unavailable";
-            lv_label_set_text_static(project_source_, message);
-        }
-        if (project.observed_utc[0] != '\0') {
-            lv_label_set_text_fmt(project_observed_, "Last observation %s UTC", project.observed_utc.data());
-        } else {
-            lv_label_set_text_static(project_observed_, "");
-        }
-        return;
+    lv_label_set_text_static(project_heading_, project_selector_open_ ? "Switch project" : "Projects");
+    if (project_selector_open_) {
+        const auto tone = project_tone(snapshot_.projects[*focused_project_], delivery_);
+        lv_label_set_text_static(project_context_, tone.label);
+        lv_obj_set_style_text_color(project_context_, lv_color_hex(tone.color), 0);
+    } else if (snapshot_.project_count == 0) {
+        lv_label_set_text_static(project_context_, "No projects yet");
+        lv_obj_set_style_text_color(project_context_, lv_color_hex(muted), 0);
+    } else {
+        lv_label_set_text_fmt(project_context_, "%u project%s", static_cast<unsigned>(snapshot_.project_count),
+                              snapshot_.project_count == 1 ? "" : "s");
+        lv_obj_set_style_text_color(project_context_, lv_color_hex(muted), 0);
     }
-    lv_label_set_text_static(project_heading_, "Projects");
-    lv_label_set_text_static(project_context_, "");
     lv_label_set_text_static(project_footer_, "");
-    for (std::size_t index = 0; index < project_rows_.size(); ++index) {
-        const auto& row = project_rows_[index];
-        const bool available = index < snapshot_.project_count;
+    std::array<std::size_t, max_projects> ordered{};
+    for (std::size_t index = 0; index < snapshot_.project_count; ++index) ordered[index] = index;
+    const auto rank = [this](std::size_t index) {
+        switch (project_tone(snapshot_.projects[index], delivery_).color) {
+            case incident: return 4;
+            case attention: return 3;
+            case unknown: return 2;
+            case healthy: return 1;
+            default: return 2;
+        }
+    };
+    // Stable insertion sort keeps this bounded three-row path allocation-free on every poll.
+    for (std::size_t index = 1; index < snapshot_.project_count; ++index) {
+        const auto project_index = ordered[index];
+        auto slot = index;
+        while (slot > 0 && rank(project_index) > rank(ordered[slot - 1])) {
+            ordered[slot] = ordered[slot - 1];
+            --slot;
+        }
+        ordered[slot] = project_index;
+    }
+    for (std::size_t slot = 0; slot < project_rows_.size(); ++slot) {
+        auto& row = project_rows_[slot];
+        const bool available = slot < snapshot_.project_count;
         lv_obj_set_hidden(row.button, !available);
-        if (!available) continue;
-        const auto& project = snapshot_.projects[index];
+        if (!available) {
+            row.project_index = max_projects;
+            continue;
+        }
+        const auto project_index = ordered[slot];
+        const auto& project = snapshot_.projects[project_index];
         const auto tone = project_tone(project, delivery_);
-        lv_obj_set_y(row.button, 42 + static_cast<int>(index) * 55);
-        lv_obj_set_height(row.button, 48);
+        row.project_index = project_index;
+        const bool spacious = snapshot_.project_count <= 2;
+        const int row_height = spacious ? 60 : 40;
+        const int row_step = row_height + 4;
+        lv_obj_set_y(row.button, 38 + static_cast<int>(slot) * row_step);
+        lv_obj_set_height(row.button, row_height);
         lv_obj_set_clickable(row.button, true);
         lv_obj_remove_state(row.button, LV_STATE_DISABLED);
-        lv_obj_set_y(row.glyph, 12);
-        lv_obj_set_pos(row.name, 53, 12);
-        lv_obj_set_style_text_font(row.name, &lv_font_montserrat_20, 0);
+        lv_obj_set_y(row.glyph, spacious ? 19 : 9);
+        lv_obj_set_pos(row.name, 53, spacious ? 8 : 4);
+        lv_obj_set_style_text_font(row.name, spacious ? &lv_font_montserrat_20 : &lv_font_montserrat_14, 0);
         truncate(row.name, 250);
-        lv_label_set_text_static(row.detail, "");
-        lv_label_set_text_static(row.time, "");
-        lv_obj_set_pos(row.health, 310, 12);
-        lv_obj_set_style_text_font(row.health, &lv_font_montserrat_20, 0);
-        lv_obj_set_style_text_align(row.health, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_pos(row.detail, 53, spacious ? 35 : 21);
+        lv_obj_set_style_text_align(row.detail, LV_TEXT_ALIGN_LEFT, 0);
+        const auto* detail = project.source.front() ? project.source.data() :
+                             tone.color == healthy ? "No active signals" : "Status unverified";
+        lv_label_set_text_static(row.detail, detail);
+        lv_obj_set_pos(row.health, 310, spacious ? 21 : 11);
+        lv_obj_set_style_text_font(row.health, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_align(row.health, LV_TEXT_ALIGN_RIGHT, 0);
         truncate(row.health, 126);
         set_project_glyph(row.glyph, project.glyph);
         lv_obj_set_style_line_color(row.glyph, lv_color_hex(tone.color), 0);
@@ -453,16 +447,19 @@ void Overview::show_projects() {
         lv_label_set_text_static(row.health, tone.label);
         lv_obj_set_style_text_color(row.health, lv_color_hex(tone.color), 0);
     }
+    lv_obj_set_hidden(system_entry_, project_selector_open_);
+    if (!project_selector_open_) {
+        const int row_step = snapshot_.project_count <= 2 ? 64 : 44;
+        lv_obj_set_y(system_entry_, 38 + static_cast<int>(snapshot_.project_count) * row_step + 4);
+    }
 }
 
 void Overview::show_project_screen() {
     std::size_t count = 0;
     int next_y = 40;
-    lv_label_set_text_static(project_context_, "");
     lv_label_set_text_static(project_footer_, "");
     const auto add_row = [&](const char* name, const char* detail, const char* result, std::uint32_t color,
-                             ProjectGlyph glyph, bool hero = false, std::size_t index = max_projects,
-                             const char* time = "") {
+                             ProjectGlyph glyph, bool hero = false, std::size_t index = max_projects) {
         if (count == project_rows_.size()) return;
         auto& row = project_rows_[count++];
         const auto height = hero ? 76 : 52;
@@ -488,22 +485,25 @@ void Overview::show_project_screen() {
         truncate(row.detail, hero ? 207 : 233);
         lv_label_set_text(row.detail, detail);
 
-        lv_obj_set_pos(row.health, hero ? 53 : 287, hero ? 29 : *time ? 7 : 18);
+        lv_obj_set_pos(row.health, hero ? 53 : 287, hero ? 29 : 18);
         lv_obj_set_style_text_font(row.health, hero ? &lv_font_montserrat_28 : &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_align(row.health, hero ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_color(row.health, lv_color_hex(color), 0);
         truncate(row.health, hero ? 388 : 155);
         lv_label_set_text(row.health, result);
-        lv_label_set_text(row.time, time);
     };
 
-    const auto set_success = [&](const ProjectHttp& http) {
-        if (http.last_success_utc.front()) {
-            lv_label_set_text_fmt(project_footer_, "Last HTTP success %s UTC", http.last_success_utc.data());
-        }
-    };
     const auto coverage = [&](const ProjectReading& project, char* output, std::size_t size) {
         const auto& details = project.details;
+        if (!details.available) {
+            const bool current = delivery_.has_snapshot && (delivery_.online || delivery_.local_replay) &&
+                                 delivery_.project_age_seconds < project.coverage_for_s;
+            std::snprintf(output, size, current ? "Verified %u/%u / Assigned %u" :
+                                               "Last verified %u/%u / Assigned %u",
+                          static_cast<unsigned>(project.verified_required), static_cast<unsigned>(project.required),
+                          static_cast<unsigned>(project.total));
+            return;
+        }
         if (current_project_data(delivery_, details.fresh_for_s)) {
             std::snprintf(output, size, "%u / %u sources fresh", static_cast<unsigned>(details.fresh),
                           static_cast<unsigned>(project.total));
@@ -511,10 +511,10 @@ void Overview::show_project_screen() {
             std::snprintf(output, size, "%s", project.total ? "Sources unverified" : "No sources assigned");
         }
     };
-    const auto add_http = [&](const ProjectReading& project, bool hero) {
+    const auto add_http = [&](const ProjectReading& project) {
         const auto& http = project.details.http;
         if (!http.source.present()) {
-            add_row(project.name.data(), "", missing_source(project.details, "No HTTP check"), muted, project.glyph, hero);
+            add_row(project.name.data(), "", missing_source(project.details, "No HTTP check"), muted, project.glyph);
             return;
         }
         const bool current = current_project_data(delivery_, http.source.valid_for_s) && http.health != Health::unknown;
@@ -526,7 +526,7 @@ void Overview::show_project_screen() {
         if (http.last_success_utc.front()) {
             std::snprintf(last_success, sizeof(last_success), "Last success %s UTC", http.last_success_utc.data() + 5);
         }
-        if (current && responding && http.status && http.latency_ms && !hero) {
+        if (current && responding && http.status && http.latency_ms) {
             std::snprintf(status, sizeof(status), "%u / %u ms", static_cast<unsigned>(*http.status),
                           static_cast<unsigned>(*http.latency_ms));
         } else if (current && http.status) {
@@ -534,21 +534,9 @@ void Overview::show_project_screen() {
         } else if (current) {
             std::snprintf(status, sizeof(status), "%s", responding ? "Responding" : "Check failed");
         }
-        if (hero) {
-            add_row(http.source.name.data(), status, !current ? "Unknown" : responding ? "Responding" : "Check failed",
-                    color, project.glyph, true);
-            char latency[16] = "--";
-            if (responding && http.latency_ms) {
-                std::snprintf(latency, sizeof(latency), "%u ms", static_cast<unsigned>(*http.latency_ms));
-            }
-            add_row("Latency", "", latency, responding ? text : muted, project.glyph);
-            set_success(http);
-        } else {
-            add_row(focused_project_ ? http.source.name.data() : project.name.data(),
-                    last_success, status, color, project.glyph);
-        }
+        add_row(http.source.name.data(), last_success, status, color, project.glyph);
     };
-    const auto add_host = [&](const ProjectReading& project, bool hero) {
+    const auto add_host = [&](const ProjectReading& project) {
         const auto& host = project.details.host;
         const auto active = current_project_data(delivery_, host.source.valid_for_s);
         const char* state = "Unknown";
@@ -569,15 +557,13 @@ void Overview::show_project_screen() {
                           static_cast<double>(*host.cpu_pct), static_cast<double>(*host.ram_pct),
                           static_cast<double>(*host.disk_pct));
         }
-        add_row(hero || focused_project_ ? host.source.name.data() : project.name.data(), hero ? "" : metrics,
-                state, color, project.glyph, hero);
-        if (hero) lv_label_set_text(project_footer_, metrics);
+        add_row(host.source.name.data(), metrics, state, color, project.glyph);
     };
-    const auto add_delivery = [&](const ProjectReading& project, bool hero) {
+    const auto add_delivery = [&](const ProjectReading& project) {
         const auto& delivery = project.details.delivery;
         if (!delivery.source.present()) {
             add_row(project.name.data(), "", missing_source(project.details, "No GitHub source"),
-                    muted, project.glyph, hero);
+                    muted, project.glyph);
             return;
         }
         const auto active = current_project_data(delivery_, delivery.source.valid_for_s) &&
@@ -596,167 +582,56 @@ void Overview::show_project_screen() {
         } else {
             std::snprintf(status, sizeof(status), "No current result");
         }
-        const auto* branch = delivery.branch.data();
-        if (hero || focused_project_) {
-            add_row(delivery.source.name.data(), branch, status, color, project.glyph, hero);
-            if (hero && delivery.updated_utc.front()) {
-                lv_label_set_text_fmt(project_footer_, "Updated %s UTC", delivery.updated_utc.data());
-            }
-        } else {
-            char source[104]{};
-            char updated[24]{};
-            std::snprintf(source, sizeof(source), "%s%s%s", delivery.source.name.data(), *branch ? " / " : "", branch);
-            if (delivery.updated_utc.front()) {
-                std::snprintf(updated, sizeof(updated), "%s UTC", delivery.updated_utc.data() + 5);
-            }
-            add_row(project.name.data(), source, status, color, project.glyph, false, max_projects, updated);
+        add_row(delivery.source.name.data(), delivery.branch.data(), status, color, project.glyph);
+        if (delivery.updated_utc.front()) {
+            lv_label_set_text_fmt(project_footer_, "Updated %s UTC", delivery.updated_utc.data());
         }
     };
 
-    const auto& project = snapshot_.projects[focused_project_.value_or(0)];
-    const auto single = snapshot_.project_count == 1;
-    std::array<std::size_t, max_projects> ordered{};
-    for (std::size_t index = 0; index < snapshot_.project_count; ++index) ordered[index] = index;
-    const auto priority = [&](std::size_t index) {
-        const auto& item = snapshot_.projects[index];
-        if (selected_ == View::events) {
-            if (current_project_data(delivery_, item.details.incident.source.valid_for_s)) return 3;
-            return item.details.open_incidents ? 1 : 0;
-        }
-        if (selected_ == View::delivery) {
-            const auto& delivery = item.details.delivery;
-            if (!delivery.source.present()) return 0;
-            if (delivery.collection == CollectionStatus::current &&
-                current_project_data(delivery_, delivery.source.valid_for_s)) {
-                if (run_color(delivery.result) == attention) return 4;
-                if (run_color(delivery.result) == activity) return 3;
-                return 2;
-            }
-            return 1;
-        }
-        switch (project_tone(item, delivery_).color) {
-            case incident: return 3;
-            case attention: return 2;
-            case unknown: return 1;
-            default: return 0;
-        }
-    };
-    const auto end = ordered.begin() + snapshot_.project_count;
-    std::sort(ordered.begin(), end, [&](std::size_t first, std::size_t second) {
-        const auto rank_first = priority(first);
-        const auto rank_second = priority(second);
-        return rank_first == rank_second ? first < second : rank_first > rank_second;
-    });
-
-    if (focused_project_) {
-        lv_label_set_text_static(project_heading_, "Project sources");
-        lv_label_set_text(project_context_, project.name.data());
-        if (project.details.http.source.present()) add_http(project, false);
-        if (project.details.host.source.present()) add_host(project, false);
-        if (project.details.delivery.source.present()) add_delivery(project, false);
-        if (!count) {
-            add_row(project.name.data(), "", missing_source(project.details, "No sources assigned"), muted, project.glyph);
-        } else if (count < project.total) {
-            lv_label_set_text_fmt(project_context_, "%u / %u sources shown", static_cast<unsigned>(count),
-                                  static_cast<unsigned>(project.total));
-        } else if (count < project_rows_.size()) {
-            set_success(project.details.http);
-        }
-    } else {
-        switch (selected_) {
-            case View::overview:
-                lv_label_set_text_static(project_heading_, single ? "Project health" : "Projects");
-                if (single) {
-                    char source_count[40]{};
-                    coverage(project, source_count, sizeof(source_count));
-                    const auto tone = project_tone(project, delivery_);
-                    add_row(project.name.data(), source_count, tone.label, tone.color, project.glyph, true);
-                    add_row("Project details", project.source.front() ? project.source.data() : "",
-                            tone.color == healthy ? "No active signals" : "Open", activity, project.glyph, false, 0);
-                } else {
-                    unsigned needs_attention = 0;
-                    for (auto item = ordered.begin(); item != end; ++item) {
-                        const auto& reading = snapshot_.projects[*item];
-                        const auto tone = project_tone(reading, delivery_);
-                        const auto signal = tone.color == incident || tone.color == attention;
-                        if (signal) ++needs_attention;
-                        char detail[96]{};
-                        if (signal && current_project_data(delivery_, reading.details.incident.source.valid_for_s)) {
-                            std::snprintf(detail, sizeof(detail), "%s", incident_cause(reading.details.incident));
-                        } else if (signal && reading.source.front()) {
-                            std::snprintf(detail, sizeof(detail), "%s", reading.source.data());
-                        } else {
-                            coverage(reading, detail, sizeof(detail));
-                        }
-                        add_row(reading.name.data(), detail, tone.label, tone.color, reading.glyph, false, *item);
-                    }
-                    if (needs_attention) lv_label_set_text_fmt(project_context_, "%u needs attention", needs_attention);
+    const auto& project = snapshot_.projects[*focused_project_];
+    switch (selected_) {
+            case View::overview: {
+                lv_label_set_text_static(project_heading_, "Overview");
+                char source_count[40]{};
+                coverage(project, source_count, sizeof(source_count));
+                const auto tone = project_tone(project, delivery_);
+                add_row(project.name.data(), source_count, tone.label, tone.color, project.glyph, true);
+                if (project.observed_utc.front()) {
+                    lv_label_set_text_fmt(project_footer_, "Observed %s UTC", project.observed_utc.data());
                 }
                 break;
+            }
             case View::infra:
-                lv_label_set_text_static(project_heading_, single && !project.details.http.source.present() &&
-                                          project.details.host.source.present() ? "Host metrics" : "HTTP checks");
-                for (auto item = ordered.begin(); item != end; ++item) {
-                    const auto& reading = snapshot_.projects[*item];
-                    if (!reading.details.http.source.present() && reading.details.host.source.present()) {
-                        add_host(reading, single);
-                    } else {
-                        add_http(reading, single);
-                    }
-                }
+                lv_label_set_text_static(project_heading_, "Infrastructure");
+                if (project.details.http.source.present()) add_http(project);
+                if (project.details.host.source.present()) add_host(project);
+                if (!count) add_row(project.name.data(), "", missing_source(project.details, "No infrastructure source"),
+                                    muted, project.glyph);
                 break;
             case View::delivery:
-                lv_label_set_text_static(project_heading_, single ? "Latest deployment" : "Latest deployments");
-                lv_label_set_text_static(project_context_, "GitHub Actions");
-                for (auto item = ordered.begin(); item != end; ++item) {
-                    add_delivery(snapshot_.projects[*item], single);
-                }
+                lv_label_set_text_static(project_heading_, "Delivery");
+                add_delivery(project);
                 break;
             case View::events: {
-                lv_label_set_text_static(project_heading_, "Open incidents");
-                unsigned opened = 0;
-                bool observed = true;
-                bool any_sources = false;
-                for (auto item = ordered.begin(); item != end; ++item) {
-                    const auto& reading = snapshot_.projects[*item];
-                    const auto& details = reading.details;
-                    if (reading.total) {
-                        any_sources = true;
-                        observed = observed && details.fresh == reading.total && !details.missing &&
-                                   current_project_data(delivery_, details.fresh_for_s);
-                    }
-                    if (!details.open_incidents) continue;
-                    opened += details.open_incidents;
-                    const auto& report = details.incident;
-                    const auto active = current_project_data(delivery_, report.source.valid_for_s);
+                lv_label_set_text_static(project_heading_, "Events");
+                const auto& details = project.details;
+                const auto& report = details.incident;
+                const auto active = current_project_data(delivery_, report.source.valid_for_s);
+                if (details.open_incidents) {
                     char date[40]{};
                     std::snprintf(date, sizeof(date), "Opened %s UTC", report.opened_utc.data());
-                    add_row(single ? report.source.name.data() : reading.name.data(), date,
-                            active ? incident_cause(report) : "Earlier report", active ? incident : muted,
-                            reading.glyph, single);
-                }
-                if (opened) {
-                    lv_label_set_text_fmt(project_context_, observed ? "%u open" : "Last open: %u", opened);
-                    if (!single && count == 1) {
-                        lv_label_set_text_fmt(project_footer_, "Source: %s",
-                            snapshot_.projects[ordered[0]].details.incident.source.name.data());
-                    }
-                } else if (!any_sources) {
-                    add_row(single ? project.name.data() : "Projects", "", "No sources assigned", muted, project.glyph, true);
+                    add_row(report.source.name.data(), date, active ? incident_cause(report) : "Earlier report",
+                            active ? incident : muted, project.glyph);
                 } else {
-                    add_row(single ? project.name.data() : "Projects", "",
+                    const bool observed = project.total && details.fresh == project.total && !details.missing &&
+                                          current_project_data(delivery_, details.fresh_for_s);
+                    add_row(project.name.data(), "", project.total == 0 ? "No sources assigned" :
                             observed ? "No open incidents" : "No incidents in last snapshot",
                             observed ? healthy : muted, project.glyph, true);
-                    if (single) set_success(project.details.http);
-                }
-                if (!single && snapshot_.open_incidents > opened && count < project_rows_.size()) {
-                    lv_label_set_text_fmt(project_footer_, "Other open reports in System: %u",
-                                          static_cast<unsigned>(snapshot_.open_incidents) - opened);
                 }
                 break;
             }
         }
-    }
     for (; count < project_rows_.size(); ++count) {
         project_rows_[count].project_index = max_projects;
         lv_obj_set_hidden(project_rows_[count].button, true);
@@ -889,9 +764,7 @@ void Overview::navigate(lv_event_t* event) {
 
 void Overview::select(View view) {
     selected_ = view;
-    if (has_project_details(snapshot_)) {
-        focused_project_.reset();
-    }
+    project_selector_open_ = false;
     for (std::size_t index = 0; index < nav_.size(); ++index) {
         const auto active = index == static_cast<std::size_t>(view);
         lv_obj_set_style_bg_color(nav_[index], lv_color_hex(active ? raised_surface : surface), 0);
@@ -965,27 +838,47 @@ void Overview::show(const Snapshot& snapshot, DeliveryStatus delivery) {
     lv_label_set_text_static(mode_, !delivery.has_snapshot ? "--" : demo ? "DEMO" : "LIVE");
     lv_obj_set_style_text_color(mode_, lv_color_hex(delivery.has_snapshot && demo ? attention : muted), 0);
 
-    if (snapshot.projects_revision != snapshot_.projects_revision || snapshot.generation != snapshot_.generation ||
-        snapshot.project_count != snapshot_.project_count) {
-        focused_project_.reset();
+    const bool project_identity_boundary = snapshot.generation != snapshot_.generation ||
+                                           snapshot.projects_available != snapshot_.projects_available ||
+                                           snapshot.projects_revision != snapshot_.projects_revision ||
+                                           snapshot.project_count != snapshot_.project_count;
+    bool retained_focus = false;
+    if (project_identity_boundary) {
+        std::optional<std::size_t> next_focus;
+        if (focused_project_ && snapshot_.projects[*focused_project_].id.front()) {
+            const std::string_view focused_id(snapshot_.projects[*focused_project_].id.data());
+            for (std::size_t index = 0; index < snapshot.project_count; ++index) {
+                if (focused_id == snapshot.projects[index].id.data()) {
+                    next_focus = index;
+                    break;
+                }
+            }
+        }
+        focused_project_ = next_focus;
+        retained_focus = next_focus.has_value();
+        project_selector_open_ = false;
+        if (!retained_focus) system_view_selected_ = false;
     }
     snapshot_ = snapshot;
     delivery_ = delivery;
     if (!delivery.has_snapshot) {
         lv_label_set_text_static(connection_, "Offline  /  No snapshot");
     }
+    if (project_identity_boundary && !retained_focus) {
+        select(View::overview);
+        return;
+    }
     show_selected();
 }
 
 void Overview::show_selected() {
-    const bool home = selected_ == View::overview;
-    const bool detailed = has_project_details(snapshot_);
-    const bool can_show_projects = (home || detailed) && snapshot_.project_count > 0;
-    const bool single_project = snapshot_.project_count == 1;
+    const bool can_show_projects = snapshot_.projects_available;
     const bool focused = focused_project_.has_value();
-    const bool detailed_visible = detailed && !system_view_selected_;
-    const bool legacy_visible = !detailed && can_show_projects && (focused || (!single_project && project_list_selected_));
-    const bool projects_visible = detailed_visible || legacy_visible;
+    const bool home = can_show_projects && !focused && !system_view_selected_;
+    const bool selector = focused && project_selector_open_;
+    const bool project_visible = focused && !selector;
+    const bool projects_visible = home || selector || project_visible;
+    const bool system_visible = !can_show_projects || system_view_selected_;
     if (delivery_.local_replay) {
         lv_label_set_text_static(connection_, "Local replay");
     } else if (delivery_.has_snapshot) {
@@ -993,36 +886,40 @@ void Overview::show_selected() {
         const bool stale = !projects_visible && delivery_.stale;
         const char* data = !delivery_.online ? "Cache" : stale ? "Stale" : "Age";
         const auto age = projects_visible ? delivery_.project_age_seconds : delivery_.age_seconds;
-        if (detailed_visible && age >= unknown_project_age_s) {
+        if (projects_visible && age >= unknown_project_age_s) {
             lv_label_set_text_fmt(connection_, "%s  /  Unknown age", link);
         } else {
             lv_label_set_text_fmt(connection_, "%s  /  %s %llus", link, data, static_cast<unsigned long long>(age));
         }
     }
-    lv_obj_set_hidden(scope_button_, !can_show_projects);
-    if (can_show_projects) {
-        if (detailed) {
-            const auto* label = detailed_visible ? (focused ? (single_project ? "Pulse" : "Projects") : "System")
-                                : single_project ? snapshot_.projects[0].name.data() : "Projects";
-            lv_label_set_text(scope_label_, label);
-        } else if (single_project && !focused) {
-            lv_label_set_text(scope_label_, snapshot_.projects[0].name.data());
-        } else {
-            const bool back_to_system = projects_visible && (single_project || !focused);
-            lv_label_set_text_static(scope_label_, back_to_system ? "System" : "Projects");
-        }
+    lv_obj_set_hidden(scope_button_, home || !can_show_projects);
+    lv_label_set_text_static(scope_label_, "< Projects");
+    lv_obj_set_pos(scope_button_, system_visible ? 119 : margin, system_visible ? 2 : 47);
+    lv_obj_set_hidden(project_selector_button_, !focused);
+    if (focused) {
+        lv_label_set_text(project_selector_label_, snapshot_.projects[*focused_project_].name.data());
+        const auto tone = project_tone(snapshot_.projects[*focused_project_], delivery_);
+        lv_label_set_text_static(project_context_, tone.label);
+        lv_obj_set_style_text_color(project_context_, lv_color_hex(tone.color), 0);
     }
-    lv_obj_set_x(connection_, can_show_projects ? 215 : 134);
-    lv_obj_set_width(connection_, can_show_projects ? 176 : 257);
-    lv_obj_set_hidden(project_list_, !(detailed_visible || (legacy_visible && !focused)));
-    lv_obj_set_hidden(project_detail_, !(legacy_visible && focused));
-    sync_system_page(!projects_visible);
-    if (detailed_visible) {
-        show_project_screen();
+    lv_obj_set_x(connection_, system_visible && can_show_projects ? 215 : 134);
+    lv_obj_set_width(connection_, system_visible && can_show_projects ? 176 : 257);
+    lv_obj_set_pos(project_list_, 0, home ? 45 : 91);
+    lv_obj_set_height(project_list_, home ? 218 : 172);
+    lv_obj_set_y(project_footer_, home ? 196 : 148);
+    lv_obj_set_hidden(project_list_, !(home || selector || project_visible));
+    lv_obj_set_hidden(project_context_, !(home || selector || project_visible));
+    lv_obj_set_pos(project_context_, focused ? 374 : 256, focused ? 60 : 57);
+    lv_obj_set_width(project_context_, focused ? 94 : 212);
+    lv_obj_set_hidden(system_entry_, !home);
+    for (auto* item : nav_) lv_obj_set_hidden(item, home || selector);
+    sync_system_page(system_visible);
+    if (home || selector) {
+        show_projects();
         return;
     }
-    if (legacy_visible) {
-        show_projects();
+    if (project_visible) {
+        show_project_screen();
         return;
     }
     switch (selected_) {

@@ -93,17 +93,20 @@ int main(int argc, char** argv) {
 
         Snapshot portfolio;
         check(parse_snapshot(project_views, portfolio) && portfolio.project_count == 2 &&
+                  std::string_view(portfolio.projects[0].id.data()) == "demo-sky-project" &&
                   portfolio.projects[0].details.http.latency_ms == 73 &&
                   portfolio.projects[0].details.delivery.result == opsglyph::RunResult::passed &&
                   portfolio.projects[1].details.http.status == 503 &&
                   !portfolio.projects[1].details.delivery.source.present(),
               "Per-project observations did not retain their assigned sources");
         const auto invalid_status = replace(project_views, "\"status\": 503", "\"status\": 99");
-        const auto duplicate_source = replace(project_views, R"("http": {"id": "demo-qr")",
-                                              R"("http": {"id": "demo-everpro")");
+        const auto duplicate_source = replace(project_views, R"("http": {"id": "demo-harbor-http")",
+                                              R"("http": {"id": "demo-sky-http")");
+        const auto duplicate_project = replace(project_views, "demo-harbor-project", "demo-sky-project");
         const auto invalid_age = replace(project_views, "\"fresh_for_s\": 45", "\"fresh_for_s\": 86401");
         check(!parse_snapshot(invalid_status, portfolio) && !parse_snapshot(duplicate_source, portfolio) &&
-                  !parse_snapshot(invalid_age, portfolio) && portfolio.projects[1].details.http.status == 503,
+                  !parse_snapshot(duplicate_project, portfolio) && !parse_snapshot(invalid_age, portfolio) &&
+                  portfolio.projects[1].details.http.status == 503,
               "Malformed details replaced the previous valid snapshot");
 
         Snapshot state;
@@ -156,9 +159,17 @@ int main(int argc, char** argv) {
             "source":null,"observed_at":null
           }]},
           "summary":{)");
-        check(parse_snapshot(grouped, state) && state.project_count == 1 && state.projects_revision == 8 &&
+        check(parse_snapshot(grouped, state) && state.projects_available && state.project_count == 1 &&
+                  state.projects_revision == 8 &&
                   state.projects[0].health == Health::ok && state.projects[0].valid_for_s == 30,
               "The optional project view was not decoded");
+        const auto empty_grouped = replace(details, R"("summary":{)", R"(
+          "projects":{"revision":9,"observation":2,"items":[]},
+          "summary":{)");
+        Snapshot empty_projects;
+        check(parse_snapshot(empty_grouped, empty_projects) && empty_projects.projects_available &&
+                  empty_projects.project_count == 0 && empty_projects.projects_revision == 9,
+              "An empty grouped project view was not distinguished from a legacy snapshot");
         SnapshotState project_clock;
         const auto delayed_age = opsglyph::project_age_at_receipt(opsglyph::project_age_from_header("29"), 2'000);
         check(project_clock.accept(grouped, 1'000, delayed_age) &&
@@ -184,7 +195,8 @@ int main(int argc, char** argv) {
         const auto invalid = replace(grouped, R"("valid_for_s":30,"total":2)", R"("valid_for_s":30,"total":0)");
         check(!parse_snapshot(invalid, state) && state.project_count == 1 && state.projects_revision == 8,
               "Invalid group coverage changed the last accepted snapshot");
-        check(parse_snapshot(details, state) && state.project_count == 0, "Legacy detail metrics fixture was rejected");
+        check(parse_snapshot(details, state) && !state.projects_available && state.project_count == 0,
+              "Legacy detail metrics fixture was rejected or presented as an empty grouped view");
         check(state.has_host && state.host_cpu_pct == 18.5F && state.host_ram_pct == 42.0F &&
                   state.host_disk_pct == 84.25F && state.host_uptime_s == 90'061 &&
                   std::string_view(state.host_name.data()) == "Edge node",
