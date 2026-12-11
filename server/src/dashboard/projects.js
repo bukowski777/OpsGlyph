@@ -207,9 +207,9 @@ function validProjects() {
 }
 
 async function loadProjects() {
-  const response = await fetchWithTimeout(projectEndpoint, { headers: { Accept: "application/json" } });
+  const response = await requestJson(projectEndpoint, { headers: { Accept: "application/json" } });
   if (!response.ok) throw new Error(`${projectText("Project list returned")} ${response.status}`);
-  const value = await response.json();
+  const value = response.data;
   if (!Number.isSafeInteger(value?.revision) || !Array.isArray(value.projects) || !Array.isArray(value.sources)) {
     throw new Error(projectText("Project list is invalid"));
   }
@@ -231,7 +231,7 @@ async function saveProjectConfiguration() {
   renderProjects();
   setProjectFeedback("Saving projects…");
   try {
-    const response = await fetchWithTimeout(projectEndpoint, {
+    const response = await requestJson(projectEndpoint, {
       method: "PUT",
       headers: {
         Accept: "application/json",
@@ -250,7 +250,7 @@ async function saveProjectConfiguration() {
       return;
     }
     if (!response.ok) throw new Error(`${projectText("Save returned")} ${response.status}`);
-    const value = await response.json();
+    const value = response.data;
     projectState.saved = { revision: value.revision, projects: cloneProjects(value.projects) };
     projectState.draft = cloneProjects(value.projects);
     projectState.sources = value.sources;

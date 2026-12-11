@@ -149,9 +149,9 @@ fn load_stored(connection: &Connection) -> DatabaseResult<Stored> {
 fn save(
     connection: &mut Connection,
     expected: i64,
-    sources: &[HttpSource],
-    detached_id: Option<&str>,
-    created_id: Option<&str>,
+    id: &str,
+    replacement: Option<&HttpSource>,
+    creating: bool,
 ) -> DatabaseResult<bool> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current: i64 = transaction.query_row(
@@ -162,15 +162,17 @@ fn save(
     if current != expected {
         return Ok(false);
     }
-    transaction.execute("DELETE FROM http_sources", [])?;
-    for source in sources {
+    if !creating {
+        transaction.execute("DELETE FROM http_sources WHERE id = ?1", [id])?;
+    }
+    if let Some(source) = replacement {
         insert(&transaction, source)?;
     }
     // Older versions could leave an open record behind after deleting a source.
-    if let Some(id) = detached_id.or(created_id) {
+    if creating || replacement.is_none() {
         crate::history::end_tracking(&transaction, id)?;
     }
-    if let Some(id) = detached_id {
+    if replacement.is_none() {
         crate::projects::detach_source(&transaction, id)?;
     }
     transaction.execute(
@@ -278,66 +280,44 @@ async fn change(
             "HTTP sources are available in LIVE mode only.",
         ));
     };
-    if replacement
+    let invalid = (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Invalid or unapproved HTTP source.",
+    );
+    let probe = replacement
         .as_ref()
-        .is_some_and(|source| !live.permits_http(source))
-    {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid or unapproved HTTP source.",
-        ));
-    }
-    let mut stored = dashboard
+        .map(|source| live.prepare_http(source))
+        .transpose()
+        .map_err(|_| invalid)?;
+    let creating = existing_id.is_none();
+    let id = existing_id
+        .or_else(|| replacement.as_ref().map(|source| source.id.clone()))
+        .ok_or((StatusCode::BAD_REQUEST, "Invalid source change."))?;
+    let stored = dashboard
         .clone()
         .database(|connection| load_stored(connection))
         .await?;
-    let detached_id = replacement.is_none().then(|| existing_id.clone()).flatten();
-    let created_id = replacement
-        .as_ref()
-        .filter(|_| existing_id.is_none())
-        .map(|source| source.id.clone());
-    match (existing_id, replacement) {
-        (None, Some(source)) => {
-            if stored.sources.iter().any(|current| current.id == source.id) {
-                return Err((
-                    StatusCode::CONFLICT,
-                    "A source with this ID already exists.",
-                ));
-            }
-            stored.sources.push(source);
+    let previous = stored.sources.iter().find(|source| source.id == id);
+    if creating {
+        if previous.is_some() {
+            return Err((
+                StatusCode::CONFLICT,
+                "A source with this ID already exists.",
+            ));
         }
-        (Some(id), Some(source)) => {
-            let Some(current) = stored.sources.iter_mut().find(|current| current.id == id) else {
-                return Err((StatusCode::NOT_FOUND, "HTTP source not found."));
-            };
-            *current = source;
+        if !live.has_http_capacity(stored.sources.len()) {
+            return Err(invalid);
         }
-        (Some(id), None) => {
-            let before = stored.sources.len();
-            stored.sources.retain(|source| source.id != id);
-            if stored.sources.len() == before {
-                return Err((StatusCode::NOT_FOUND, "HTTP source not found."));
-            }
-        }
-        (None, None) => return Err((StatusCode::BAD_REQUEST, "Invalid source change.")),
+    } else if previous.is_none() {
+        return Err((StatusCode::NOT_FOUND, "HTTP source not found."));
+    } else if previous == replacement.as_ref() {
+        return Ok(());
     }
-    let prepared = live.prepare_http(stored.sources.clone()).map_err(|_| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid or unapproved HTTP source.",
-        )
-    })?;
     let revision = stored.revision;
     let updated = dashboard
         .database(move |connection| {
-            live.apply_http(prepared, || {
-                save(
-                    connection,
-                    revision,
-                    &stored.sources,
-                    detached_id.as_deref(),
-                    created_id.as_deref(),
-                )
+            live.apply_http(&id, replacement.as_ref().zip(probe), || {
+                save(connection, revision, &id, replacement.as_ref(), creating)
             })
         })
         .await?;

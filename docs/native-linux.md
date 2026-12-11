@@ -13,7 +13,7 @@ sha=$(sha256sum "$binary" | awk '{print $1}')
 sudo sh deploy/linux/install.sh 0.3.0 "$binary" "$sha"
 ```
 
-For a distributed binary, use the SHA-256 supplied with the release. The installer checks the hash and ELF architecture, creates the dedicated account and selects the immutable release under `/opt/opsglyph/current`. It preserves an existing unit and keeps application data under `/var/lib/opsglyph`.
+For a distributed binary, use the SHA-256 supplied with the release. Native installation requires root on Linux AArch64. The installer verifies the hash and ELF architecture of the input and of the file selected for activation, including when reusing an existing release. A mismatch leaves the previous selection in place. The installer creates the dedicated account, selects the release under `/opt/opsglyph/current`, preserves an existing unit and keeps application data under `/var/lib/opsglyph`.
 
 Install the certificate and matching private key at `/etc/opsglyph/tls/server.pem` and `/etc/opsglyph/tls/server.key`. Give the `opsglyph` account read access and restrict access to the private key. Use a localhost SAN for the default loopback listener. Pass an issued certificate with the matching SAN for an approved device address. Put optional `OPSGLYPH_LIVE_CONFIG` and `OPSGLYPH_DEVICE_AUTH` settings in `/etc/opsglyph/opsglyph.env`.
 

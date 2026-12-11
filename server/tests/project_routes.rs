@@ -800,6 +800,16 @@ async fn provider_id_collision_is_not_persisted_before_live_validation() {
         ])
     );
     drop((device, dashboard));
+    // Removing address approval pauses collection but preserves the saved HTTP identity.
+    fs::write(
+        &config,
+        json!({"host":{"id":"good-http","name":"Host","mount":"/"}}).to_string(),
+    )
+    .unwrap();
+    assert!(
+        live_routers(&config, Some((&database, DashboardAccess::Loopback, false))).is_err(),
+        "a new provider took over a saved HTTP source ID and its incident history"
+    );
     fs::remove_dir_all(directory).unwrap();
 }
 

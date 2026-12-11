@@ -21,6 +21,7 @@ const state = {
   saved: null,
   draft: [],
   snapshot: null,
+  snapshotError: false,
   layoutLoading: true,
   layoutSaving: false,
   conflict: false,
@@ -106,11 +107,12 @@ function noData(title, detail) {
 function cardShell(block, status, severity = "unknown") {
   const card = element("article", "signal-card");
   card.dataset.block = block;
-  card.dataset.severity = severity;
+  const historical = state.snapshotError && state.snapshot;
+  card.dataset.severity = historical ? "unknown" : severity;
   const heading = element("div", "card-heading");
   heading.append(
     element("h2", "", t(BLOCKS.find((item) => item.id === block)?.title || block)),
-    element("span", "card-status", status),
+    element("span", "card-status", historical ? t("Last reading") : status),
   );
   card.append(heading);
   return card;
@@ -119,7 +121,7 @@ function cardShell(block, status, severity = "unknown") {
 function renderHealth(snapshot) {
   const summary = snapshot?.summary;
   const host = snapshot?.targets?.find((target) => target.kind === "host");
-  const health = summary?.health || "unknown";
+  const health = state.snapshotError ? "unknown" : summary?.health || "unknown";
   const card = cardShell("health", snapshot ? t(text(health, "Unknown")) : t("No data"), health);
   if (!snapshot || !summary) {
     card.append(noData(t("Waiting for a snapshot"), t("Health will appear with the first snapshot.")));
@@ -127,7 +129,7 @@ function renderHealth(snapshot) {
   }
 
   const reading = element("div", "primary-reading");
-  reading.append(element("strong", "health-word", summary.total ? t(text(health)) : t("Not configured")), element("span", "overall", t("Overall")));
+  reading.append(element("strong", "health-word", summary.total || state.snapshotError ? t(text(health)) : t("Not configured")), element("span", "overall", t("Overall")));
   card.append(reading);
 
   if (host?.metrics) {
@@ -157,7 +159,8 @@ function renderSources(snapshot) {
   }
 
   const reading = element("div", "primary-reading");
-  reading.append(element("strong", "", `${text(summary.fresh, "—")}/${text(summary.total, "—")}`), element("span", "", t("fresh sources")));
+  const fresh = state.snapshotError ? "—" : text(summary.fresh, "—");
+  reading.append(element("strong", "", `${fresh}/${text(summary.total, "—")}`), element("span", "", t("fresh sources")));
   card.append(reading);
 
   const list = element("ul", "source-list");
@@ -168,8 +171,9 @@ function renderSources(snapshot) {
       ? ` · ${t("last success")} ${target.metrics?.last_success_at ? dateLabel(target.metrics.last_success_at) : t("Never")}`
       : "";
     copy.append(element("strong", "", text(target.name)), element("small", "", `${text(target.kind)} · ${t("checked")} ${dateLabel(target.observed_at)}${lastSuccess}`));
-    const freshness = element("span", "freshness", t(text(target.freshness, "unknown")));
-    freshness.dataset.state = target.freshness || "unknown";
+    const observed = state.snapshotError ? "unknown" : target.freshness || "unknown";
+    const freshness = element("span", "freshness", t(observed));
+    freshness.dataset.state = observed;
     row.append(copy, freshness);
     list.append(row);
   });
@@ -212,7 +216,8 @@ function renderLatency(snapshot) {
   }
 
   const footer = element("div", "card-footer");
-  footer.append(element("span", "", text(target.name)), element("strong", "", t(text(target.freshness, "unknown"))));
+  const freshness = state.snapshotError ? dateLabel(target.observed_at, true) : t(text(target.freshness, "unknown"));
+  footer.append(element("span", "", text(target.name)), element("strong", "", freshness));
   card.append(footer);
   return card;
 }
@@ -228,11 +233,16 @@ function renderIncidents(snapshot) {
   }
 
   const reading = element("div", "primary-reading");
-  reading.append(element("strong", "", text(count, "—")), element("span", "", t(count === 1 ? "open incident" : "open incidents")));
+  const label = state.snapshotError ? "open at last reading" : count === 1 ? "open incident" : "open incidents";
+  reading.append(element("strong", "", text(count, "—")), element("span", "", t(label)));
   card.append(reading);
 
   if (!incidents.length) {
-    card.append(noData(t("No open incidents"), t("The current DEMO snapshot reports a clear state.")));
+    if (state.snapshotError) {
+      card.append(noData(t("Current incident state unknown"), t("Waiting for data")));
+    } else {
+      card.append(noData(t("No open incidents"), t("This snapshot contains no incident reports.")));
+    }
     return card;
   }
 
@@ -277,8 +287,8 @@ function renderDelivery(snapshot) {
       rate_limited: t("Rate limited"),
       unavailable: t("GitHub unavailable"),
     };
-    const issue = Object.hasOwn(states, collection) ? states[collection] : "";
-    const current = !issue && target.freshness === "fresh" && (collection == null || collection === "current");
+    const issue = !state.snapshotError && Object.hasOwn(states, collection) ? states[collection] : "";
+    const current = !state.snapshotError && !issue && target.freshness === "fresh" && (collection == null || collection === "current");
     const status = issue || (current ? reported : run ? `${t("Last reading")}: ${reported}` : t("No current result"));
     const details = [text(run?.branch, "No branch data"), dateLabel(run?.updated_at)];
     if (Number.isFinite(run?.duration_s)) details.push(`${run.duration_s} s`);
@@ -291,7 +301,7 @@ function renderDelivery(snapshot) {
       copy.append(link);
     }
     const tag = element("span", "freshness", status);
-    tag.dataset.state = issue ? "unavailable" : target.freshness || "unknown";
+    tag.dataset.state = state.snapshotError ? "unknown" : issue ? "unavailable" : target.freshness || "unknown";
     row.append(copy, tag);
     list.append(row);
   }
@@ -413,14 +423,17 @@ function clearFeedback() {
   elements.reloadLayout.hidden = true;
 }
 
-async function fetchWithTimeout(url, options = {}) {
+async function requestJson(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   const externalSignal = options.signal;
   const abortFromExternal = () => controller.abort();
-  externalSignal?.addEventListener("abort", abortFromExternal, { once: true });
+  if (externalSignal?.aborted) controller.abort();
+  else externalSignal?.addEventListener("abort", abortFromExternal, { once: true });
   try {
-    return await fetch(url, { ...options, signal: controller.signal, credentials: "same-origin" });
+    const response = await fetch(url, { ...options, signal: controller.signal, credentials: "same-origin" });
+    const data = response.ok && response.status !== 204 ? await response.json() : null;
+    return { ok: response.ok, status: response.status, data };
   } finally {
     window.clearTimeout(timeout);
     externalSignal?.removeEventListener("abort", abortFromExternal);
@@ -431,9 +444,9 @@ async function readLayout({ preserveDraft = false } = {}) {
   state.layoutLoading = true;
   updateEditorState();
   try {
-    const response = await fetchWithTimeout(LAYOUT_ENDPOINT, { headers: { Accept: "application/json" } });
+    const response = await requestJson(LAYOUT_ENDPOINT, { headers: { Accept: "application/json" } });
     if (!response.ok) throw new Error(`${t("Layout request returned")} ${response.status}`);
-    const layout = await response.json();
+    const layout = response.data;
     if (!validLayout(layout)) throw new Error(t("Layout response is invalid"));
     const draft = preserveDraft ? [...state.draft] : [...layout.blocks];
     state.saved = { revision: layout.revision, blocks: [...layout.blocks] };
@@ -473,7 +486,7 @@ async function saveLayout() {
     return;
   }
   try {
-    const response = await fetchWithTimeout(LAYOUT_ENDPOINT, {
+    const response = await requestJson(LAYOUT_ENDPOINT, {
       method: "PUT",
       headers: {
         Accept: "application/json",
@@ -493,7 +506,7 @@ async function saveLayout() {
       return;
     }
     if (!response.ok) throw new Error(`${t("Save returned")} ${response.status}`);
-    const layout = await response.json();
+    const layout = response.data;
     if (!validLayout(layout)) throw new Error(t("Saved layout response is invalid"));
     state.saved = { revision: layout.revision, blocks: [...layout.blocks] };
     state.draft = [...layout.blocks];
@@ -521,36 +534,53 @@ function discardLayout() {
   renderConfiguration();
 }
 
-function updateSnapshotStatus(status, detail) {
+function renderSnapshotStatus() {
+  const snapshot = state.snapshot;
+  const demo = snapshot?.mode === "demo";
+  const status = state.snapshotError ? "error" : snapshot ? "online" : "connecting";
+  let detail = "Connecting";
+  if (state.snapshotError) detail = snapshot ? "Update failed · last good reading" : "Snapshot unavailable";
+  else if (snapshot) detail = demo ? "Live DEMO replay" : "Live monitoring";
   elements.connection.dataset.state = status;
-  elements.connection.querySelector("span:last-child").textContent = detail;
+  elements.connection.querySelector("span:last-child").textContent = t(detail);
+  for (const label of elements.snapshotLabels) {
+    label.hidden = !snapshot;
+    label.textContent = snapshot ? snapshot.mode.toUpperCase() : "";
+  }
+  elements.snapshotProfile.textContent = snapshot
+    ? t(demo ? "Synthetic operations replay" : "Configured sources") : t("Waiting for data");
+  elements.readingTime.textContent = snapshot
+    ? `${dateLabel(snapshot.generated_at, true)} · ${i18n.locale === "fr" ? "séquence" : "sequence"} ${text(snapshot.sequence, "—")}`
+    : t(state.snapshotError ? "No snapshot received" : "Waiting for data");
 }
 
 async function pollSnapshot() {
   if (state.stopped) return;
   state.pollController = new AbortController();
   try {
-    const response = await fetchWithTimeout(SNAPSHOT_ENDPOINT, {
+    const response = await requestJson(SNAPSHOT_ENDPOINT, {
       signal: state.pollController.signal,
       headers: { Accept: "application/json" },
     });
     if (!response.ok) throw new Error(`${t("Snapshot returned")} ${response.status}`);
-    const snapshot = await response.json();
+    const snapshot = response.data;
     if (snapshot?.schema_version !== 1 || !["demo", "live"].includes(snapshot?.mode)) {
       throw new Error(t("Snapshot is not a supported v1 document"));
     }
     state.snapshot = snapshot;
-    const demo = snapshot.mode === "demo";
-    elements.snapshotLabels.forEach((element) => { element.textContent = demo ? "DEMO" : "LIVE"; });
-    elements.snapshotProfile.textContent = t(demo ? "Synthetic operations replay" : "Configured sources");
-    updateSnapshotStatus("online", t(demo ? "Live DEMO replay" : "Live monitoring"));
-    elements.readingTime.textContent = `${dateLabel(snapshot.generated_at, true)} · ${i18n.locale === "fr" ? "séquence" : "sequence"} ${text(snapshot.sequence, "—")}`;
+    state.snapshotError = false;
+    renderSnapshotStatus();
     renderSavedDashboard();
     renderPreview();
-  } catch (error) {
-    if (error.name !== "AbortError" || !state.stopped) {
-      updateSnapshotStatus("error", t(state.snapshot ? "Update failed · last good reading" : "Snapshot unavailable"));
-      if (!state.snapshot) elements.readingTime.textContent = t("No snapshot received");
+  } catch {
+    if (!state.stopped && !state.pollController.signal.aborted) {
+      const wasOnline = state.snapshot && !state.snapshotError;
+      state.snapshotError = true;
+      renderSnapshotStatus();
+      if (wasOnline) {
+        renderSavedDashboard();
+        renderPreview();
+      }
     }
   } finally {
     state.pollController = null;
@@ -582,12 +612,7 @@ function stopPolling() {
 
 function localizeDashboard() {
   syncView();
-  if (state.snapshot) {
-    const demo = state.snapshot.mode === "demo";
-    elements.snapshotProfile.textContent = t(demo ? "Synthetic operations replay" : "Configured sources");
-    updateSnapshotStatus("online", t(demo ? "Live DEMO replay" : "Live monitoring"));
-    elements.readingTime.textContent = `${dateLabel(state.snapshot.generated_at, true)} · ${i18n.locale === "fr" ? "séquence" : "sequence"} ${text(state.snapshot.sequence, "—")}`;
-  }
+  renderSnapshotStatus();
   renderSavedDashboard();
   renderConfiguration();
 }
@@ -597,7 +622,13 @@ elements.discardLayout.addEventListener("click", discardLayout);
 elements.reloadLayout.addEventListener("click", () => readLayout({ preserveDraft: Boolean(state.saved) }));
 window.addEventListener("hashchange", syncView);
 window.addEventListener("opsglyph:localechange", localizeDashboard);
-window.addEventListener("pagehide", stopPolling, { once: true });
+window.addEventListener("pagehide", stopPolling);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted && state.stopped) {
+    state.stopped = false;
+    if (!state.pollController) pollSnapshot();
+  }
+});
 
 syncView();
 renderSavedDashboard();

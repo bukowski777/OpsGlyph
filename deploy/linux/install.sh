@@ -11,19 +11,28 @@ binary=$2
 expected=$3
 case "$version" in ''|*[!0-9.]*) exit 2 ;; esac
 printf '%s\n' "$version" | awk -F. 'NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { valid=1 } END { exit !valid }'
-actual=$(sha256sum -- "$binary" | awk '{print $1}')
-[ "$actual" = "$expected" ]
-header=$(od -An -tu1 -N6 -- "$binary" | awk '{$1=$1;print}')
-architecture=$(od -An -tu1 -j18 -N2 -- "$binary" | awk '{$1=$1;print}')
-if [ "$header" != '127 69 76 70 2 1' ] || [ "$architecture" != '183 0' ]; then
-    echo 'Expected a little-endian Linux ARM64 ELF executable.' >&2
-    exit 2
-fi
+verify_binary() {
+    actual=$(sha256sum < "$1")
+    if [ "${actual%% *}" != "$expected" ]; then
+        echo 'Server SHA-256 differs from the release checksum.' >&2
+        exit 2
+    fi
+    header=$(od -An -tu1 -N6 -- "$1" | awk '{$1=$1;print}')
+    architecture=$(od -An -tu1 -j18 -N2 -- "$1" | awk '{$1=$1;print}')
+    if [ "$header" != '127 69 76 70 2 1' ] || [ "$architecture" != '183 0' ]; then
+        echo 'Expected a little-endian Linux ARM64 ELF executable.' >&2
+        exit 2
+    fi
+}
+verify_binary "$binary"
 
 stage=${OPSGLYPH_INSTALL_ROOT:-}
 case "$stage" in
     '')
-        [ "$(uname -s -m)" = 'Linux aarch64' ] && [ "$(id -u)" = 0 ]
+        if [ "$(uname -s -m)" != 'Linux aarch64' ] || [ "$(id -u)" != 0 ]; then
+            echo 'Native installation requires Linux aarch64 and root.' >&2
+            exit 2
+        fi
         getent group opsglyph >/dev/null || groupadd --system opsglyph
         id opsglyph >/dev/null 2>&1 || useradd --system --gid opsglyph --no-create-home --shell /usr/sbin/nologin opsglyph
         [ "$(id -u opsglyph)" -ne 0 ]
@@ -41,7 +50,10 @@ root="$stage/opt/opsglyph"
 release="$root/releases/$version"
 unit="$stage/etc/systemd/system/opsglyph.service"
 source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-[ ! -L "$root" ] && [ ! -L "$root/releases" ] && [ ! -L "$release" ]
+if [ -L "$root" ] || [ -L "$root/releases" ] || [ -L "$release" ]; then
+    echo 'Release directories must be real directories.' >&2
+    exit 2
+fi
 install -d -m 0755 "$release" "$(dirname -- "$unit")"
 exec 9>>"$root/.install.lock"
 flock -x 9
@@ -50,9 +62,10 @@ trap 'rm -rf -- "$pending"' EXIT
 
 if [ -e "$release/opsglyph-server" ] || [ -L "$release/opsglyph-server" ]; then
     [ ! -L "$release/opsglyph-server" ]
-    cmp -s -- "$binary" "$release/opsglyph-server"
+    verify_binary "$release/opsglyph-server"
 else
     install -m 0555 -- "$binary" "$pending/opsglyph-server"
+    verify_binary "$pending/opsglyph-server"
     mv -T -- "$pending/opsglyph-server" "$release/opsglyph-server"
 fi
 if [ ! -e "$unit" ] && [ ! -L "$unit" ]; then

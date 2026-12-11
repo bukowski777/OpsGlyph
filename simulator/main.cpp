@@ -782,6 +782,38 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     require(!visible_label(root, "QRProducer HTTPS"), "Single Events used aggregate incidents");
     save("single-events");
 
+    auto host_only = single_project;
+    auto& owner = host_only.projects[0];
+    owner.total = 1;
+    owner.health = opsglyph::Health::critical;
+    auto& details = owner.details;
+    details.http = {};
+    details.delivery = {};
+    details.fresh = 1;
+    details.host.health = opsglyph::Health::critical;
+    details.host.source.valid_for_s = 60;
+    std::strcpy(details.host.source.name.data(), "DEMO host");
+    scene.select_view(View::infra);
+    scene.show_snapshot(host_only, project_replay);
+    auto* disk_incident = rendered("High disk usage");
+    require(lv_color_eq(lv_obj_get_style_text_color(disk_incident, LV_PART_MAIN), lv_color_hex(0xEB767B)),
+            "A critical disk must use the incident color");
+    save("critical-host");
+
+    scene.select_view(View::events);
+    scene.show_snapshot(single_project, project_replay);
+    auto partial = single_project;
+    --partial.projects[0].details.fresh;
+    scene.show_snapshot(partial, project_replay);
+    rendered("No incidents in last snapshot");
+    auto empty = single_project;
+    empty.projects[0] = {};
+    empty.projects[0].details.available = true;
+    std::strcpy(empty.projects[0].name.data(), "DEMO unconfigured");
+    scene.show_snapshot(empty, project_replay);
+    rendered("No sources assigned");
+    save("unconfigured-events");
+
     std::array<double, 90> samples{};
     for (std::size_t index = 0; index < samples.size(); ++index) {
         const auto before = Clock::now();

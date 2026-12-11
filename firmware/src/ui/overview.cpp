@@ -550,11 +550,21 @@ void Overview::show_project_screen() {
     };
     const auto add_host = [&](const ProjectReading& project, bool hero) {
         const auto& host = project.details.host;
-        const auto active = current_project_data(delivery_, host.source.valid_for_s) && host.health != Health::unknown;
-        const auto state = !active ? "Unknown" : host.health == Health::ok ? "Host online" : "Disk needs attention";
-        const auto color = !active ? muted : host.health == Health::ok ? healthy : attention;
+        const auto active = current_project_data(delivery_, host.source.valid_for_s);
+        const char* state = "Unknown";
+        auto color = muted;
+        if (active) {
+            switch (host.health) {
+                case Health::ok: state = "Host online"; color = healthy; break;
+                case Health::warning: state = "Disk needs attention"; color = attention; break;
+                case Health::critical: state = "High disk usage"; color = incident; break;
+                case Health::disabled: state = "Paused"; color = sleeping; break;
+                case Health::unknown: break;
+            }
+        }
         char metrics[50] = "";
-        if (active && host.cpu_pct && host.ram_pct && host.disk_pct) {
+        if (active && host.health != Health::unknown && host.health != Health::disabled &&
+            host.cpu_pct && host.ram_pct && host.disk_pct) {
             std::snprintf(metrics, sizeof(metrics), "CPU %.0f%% / RAM %.0f%% / Disk %.0f%%",
                           static_cast<double>(*host.cpu_pct), static_cast<double>(*host.ram_pct),
                           static_cast<double>(*host.disk_pct));
@@ -706,10 +716,15 @@ void Overview::show_project_screen() {
                 lv_label_set_text_static(project_heading_, "Open incidents");
                 unsigned opened = 0;
                 bool observed = true;
+                bool any_sources = false;
                 for (auto item = ordered.begin(); item != end; ++item) {
                     const auto& reading = snapshot_.projects[*item];
                     const auto& details = reading.details;
-                    observed = observed && current_project_data(delivery_, details.fresh_for_s) && !details.missing;
+                    if (reading.total) {
+                        any_sources = true;
+                        observed = observed && details.fresh == reading.total && !details.missing &&
+                                   current_project_data(delivery_, details.fresh_for_s);
+                    }
                     if (!details.open_incidents) continue;
                     opened += details.open_incidents;
                     const auto& report = details.incident;
@@ -726,6 +741,8 @@ void Overview::show_project_screen() {
                         lv_label_set_text_fmt(project_footer_, "Source: %s",
                             snapshot_.projects[ordered[0]].details.incident.source.name.data());
                     }
+                } else if (!any_sources) {
+                    add_row(single ? project.name.data() : "Projects", "", "No sources assigned", muted, project.glyph, true);
                 } else {
                     add_row(single ? project.name.data() : "Projects", "",
                             observed ? "No open incidents" : "No incidents in last snapshot",

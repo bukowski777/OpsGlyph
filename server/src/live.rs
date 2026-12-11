@@ -34,7 +34,7 @@ struct Config {
     github: Vec<GitHubSource>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct HttpSource {
     pub(super) id: String,
@@ -234,6 +234,7 @@ struct Target {
     name: String,
     kind: &'static str,
     ttl_s: u64,
+    worker_revision: u64,
     health: Health,
     streak: i8,
     collection: CollectionStatus,
@@ -244,6 +245,29 @@ struct Target {
 }
 
 impl Target {
+    fn pending(
+        id: String,
+        name: String,
+        kind: &'static str,
+        interval_s: u64,
+        worker_revision: u64,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            worker_revision,
+            ttl_s: (interval_s * 3).max(30),
+            health: Health::Unknown,
+            streak: 0,
+            collection: CollectionStatus::Pending,
+            last: None,
+            last_success_at: None,
+            incident: None,
+            latency: VecDeque::new(),
+        }
+    }
+
     fn accept(&mut self, result: Check, instant: Instant, wall_time: OffsetDateTime) {
         let (verdict, metrics) = match result {
             Check::Observed { verdict, metrics } => {
@@ -658,7 +682,6 @@ struct Current {
     published_at: Instant,
     project_observation: u64,
     project_observed_at: Instant,
-    http_revision: u64,
 }
 
 struct WorkerRuntime {
@@ -676,11 +699,9 @@ pub(super) struct Live {
 }
 
 struct Worker {
-    http: bool,
+    http_id: Option<String>,
     task: JoinHandle<()>,
 }
-
-pub(super) struct PreparedHttp(Vec<(HttpSource, Probe, Duration)>);
 
 impl Live {
     pub(super) fn start(path: &Path, database: Option<&Path>) -> LiveResult<Self> {
@@ -714,27 +735,27 @@ impl Live {
         if count > 32 {
             return Err("configure at most 32 sources".into());
         }
-        let mut ids = HashSet::new();
+        // Paused HTTP sources still own their project assignments and journal entries.
+        let ids: HashSet<_> = config
+            .http
+            .iter()
+            .map(|source| &source.id)
+            .chain(config.host.iter().map(|source| &source.id))
+            .chain(config.github.iter().map(|source| &source.id))
+            .collect();
+        if ids.len() != count {
+            return Err(
+                "configured source IDs must be unique, including paused HTTP sources".into(),
+            );
+        }
         let mut targets = Vec::with_capacity(count);
         let mut probes = Vec::with_capacity(count);
         let mut register =
             |id: String, name: String, probe: Probe, interval_s: u64| -> LiveResult<()> {
-                if !valid_source_fields(&id, &name, interval_s) || !ids.insert(id.clone()) {
+                if !valid_source_fields(&id, &name, interval_s) {
                     return Err("invalid source ID, name or interval".into());
                 }
-                targets.push(Target {
-                    id,
-                    name,
-                    kind: probe.kind(),
-                    ttl_s: (interval_s * 3).max(30),
-                    health: Health::Unknown,
-                    streak: 0,
-                    collection: CollectionStatus::Pending,
-                    last: None,
-                    last_success_at: None,
-                    incident: None,
-                    latency: VecDeque::new(),
-                });
+                targets.push(Target::pending(id, name, probe.kind(), interval_s, 0));
                 probes.push((probe, Duration::from_secs(interval_s)));
                 Ok(())
             };
@@ -814,7 +835,6 @@ impl Live {
                 published_at: Instant::now(),
                 project_observation: 0,
                 project_observed_at: Instant::now(),
-                http_revision: 0,
             }),
             slots: Semaphore::new(4),
             generation,
@@ -908,43 +928,30 @@ impl Live {
             .collect()
     }
 
-    pub(super) fn permits_http(&self, source: &HttpSource) -> bool {
-        self.approved.contains(&source.approved_address) && !self.non_http_ids.contains(&source.id)
+    pub(super) fn has_http_capacity(&self, stored_http: usize) -> bool {
+        stored_http + self.non_http_ids.len() < 32
     }
 
-    pub(super) fn prepare_http(&self, sources: Vec<HttpSource>) -> LiveResult<PreparedHttp> {
-        if sources.len() + self.non_http_ids.len() > 32 {
-            return Err("configure at most 32 sources".into());
+    pub(super) fn prepare_http(&self, source: &HttpSource) -> LiveResult<HttpProbe> {
+        if !self.approved.contains(&source.approved_address)
+            || self.non_http_ids.contains(&source.id)
+            || !valid_source_fields(&source.id, &source.name, source.interval_s)
+            || !safe_admin_url(&source.url)
+        {
+            return Err("invalid or unapproved HTTP source".into());
         }
-        let mut ids = HashSet::new();
-        let mut prepared = Vec::with_capacity(sources.len());
-        for source in sources {
-            if !self.approved.contains(&source.approved_address) {
-                continue;
-            }
-            if !valid_source_fields(&source.id, &source.name, source.interval_s)
-                || !ids.insert(source.id.clone())
-                || self.non_http_ids.contains(&source.id)
-                || !safe_admin_url(&source.url)
-            {
-                return Err("invalid or unapproved HTTP source".into());
-            }
-            let probe = HttpProbe::with_timeout(
-                &source.url,
-                source.approved_address,
-                source.expected_status,
-                source.timeout_s,
-            )
-            .map_err(|_| "invalid approved HTTP destination")?;
-            let interval = Duration::from_secs(source.interval_s);
-            prepared.push((source, Probe::Http(probe), interval));
-        }
-        Ok(PreparedHttp(prepared))
+        HttpProbe::with_timeout(
+            &source.url,
+            source.approved_address,
+            source.expected_status,
+            source.timeout_s,
+        )
     }
 
     pub(super) fn apply_http(
         &self,
-        prepared: PreparedHttp,
+        id: &str,
+        replacement: Option<(&HttpSource, HttpProbe)>,
         save: impl FnOnce() -> LiveResult<bool>,
     ) -> LiveResult<bool> {
         let mut workers = self
@@ -956,56 +963,30 @@ impl Live {
             .current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let old_http: Vec<_> = state
-            .targets
-            .iter()
-            .filter(|target| target.kind == "http")
-            .cloned()
-            .collect();
-        let mut next = Vec::with_capacity(prepared.0.len() + self.non_http_ids.len());
-        for (source, _, _) in &prepared.0 {
-            let mut target = old_http
-                .iter()
-                .find(|target| target.id == source.id)
-                .cloned()
-                .unwrap_or(Target {
-                    id: source.id.clone(),
-                    name: source.name.clone(),
-                    kind: "http",
-                    ttl_s: (source.interval_s * 3).max(30),
-                    health: Health::Unknown,
-                    streak: 0,
-                    collection: CollectionStatus::Pending,
-                    last: None,
-                    last_success_at: None,
-                    incident: None,
-                    latency: VecDeque::new(),
-                });
-            target.name.clone_from(&source.name);
-            target.ttl_s = (source.interval_s * 3).max(30);
-            target.health = Health::Unknown;
-            target.streak = 0;
-            target.collection = CollectionStatus::Pending;
-            target.last = None;
-            target.last_success_at = None;
-            target.latency.clear();
-            next.push(target);
-        }
-        next.extend(
-            state
-                .targets
-                .iter()
-                .filter(|target| target.kind != "http")
-                .cloned(),
-        );
         let sequence = state
             .sequence
             .checked_add(1)
             .ok_or("snapshot sequence exhausted")?;
-        let revision = state
-            .http_revision
-            .checked_add(1)
-            .ok_or("HTTP worker revision exhausted")?;
+        let mut next = state.targets.clone();
+        let previous = next
+            .iter()
+            .position(|target| target.kind == "http" && target.id == id)
+            .map(|index| next.remove(index));
+        if let Some((source, _)) = &replacement {
+            let mut target = Target::pending(
+                source.id.clone(),
+                source.name.clone(),
+                "http",
+                source.interval_s,
+                sequence,
+            );
+            target.incident = previous.and_then(|target| target.incident);
+            let position = next
+                .iter()
+                .position(|target| target.kind != "http" || target.id.as_str() > id)
+                .unwrap_or(next.len());
+            next.insert(position, target);
+        }
         let project_observation = state
             .project_observation
             .checked_add(1)
@@ -1016,16 +997,17 @@ impl Live {
             return Ok(false);
         }
         workers.retain(|worker| {
-            if worker.http {
+            if worker.http_id.as_deref() == Some(id) {
                 worker.task.abort();
+                return false;
             }
-            !worker.http
+            true
         });
         state.targets = next;
         state.sequence = sequence;
         state.project_observation = project_observation;
         state.project_observed_at = Instant::now();
-        state.http_revision = revision;
+        state.published_at = state.project_observed_at;
         *self
             .runtime
             .snapshot
@@ -1033,13 +1015,13 @@ impl Live {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = encoded;
         drop(state);
 
-        for (index, (source, probe, interval)) in prepared.0.into_iter().enumerate() {
+        if let Some((source, probe)) = replacement {
             workers.push(spawn_worker(
-                source.id,
-                probe,
-                interval,
-                Duration::from_millis(index as u64 * 25),
-                revision,
+                source.id.clone(),
+                Probe::Http(probe),
+                Duration::from_secs(source.interval_s),
+                Duration::ZERO,
+                sequence,
                 self.runtime.clone(),
             ));
         }
@@ -1047,12 +1029,7 @@ impl Live {
     }
 
     pub(super) async fn test_http(&self, source: HttpSource) -> LiveResult<ProbeResult> {
-        let mut prepared = self.prepare_http(vec![source])?.0;
-        let (_, probe, _) = prepared.pop().ok_or("missing HTTP source")?;
-        let Probe::Http(probe) = probe else {
-            return Err("invalid HTTP probe".into());
-        };
-        Ok(probe.collect().await)
+        Ok(self.prepare_http(&source)?.collect().await)
     }
 }
 
@@ -1060,6 +1037,7 @@ impl Current {
     fn apply(
         &mut self,
         source_id: &str,
+        worker_revision: u64,
         result: Check,
         generation: &str,
         snapshot: &RwLock<Snapshot>,
@@ -1070,7 +1048,7 @@ impl Current {
         let Some(index) = self
             .targets
             .iter()
-            .position(|target| target.id == source_id)
+            .position(|target| target.id == source_id && target.worker_revision == worker_revision)
         else {
             return Ok(());
         };
@@ -1184,7 +1162,7 @@ fn spawn_worker(
     revision: u64,
     runtime: Arc<WorkerRuntime>,
 ) -> Worker {
-    let http = matches!(probe, Probe::Http(_));
+    let http_id = matches!(probe, Probe::Http(_)).then(|| source_id.clone());
     let task = tokio::spawn(async move {
         sleep(initial_delay).await;
         loop {
@@ -1201,10 +1179,13 @@ fn spawn_worker(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 // A blocking completion may outlive its cancelled HTTP worker.
-                if http && state.http_revision != revision {
-                    return Ok(());
-                }
-                state.apply(&id, result, &publication.generation, &publication.snapshot)
+                state.apply(
+                    &id,
+                    revision,
+                    result,
+                    &publication.generation,
+                    &publication.snapshot,
+                )
             })
             .await;
             if !matches!(update, Ok(Ok(()))) {
@@ -1213,12 +1194,41 @@ fn spawn_worker(
             sleep(delay).await;
         }
     });
-    Worker { http, task }
+    Worker { http_id, task }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retired_worker_cannot_publish_into_a_reused_source_id() {
+        let now = Instant::now();
+        let target = Target::pending("web".into(), "Replacement".into(), "http", 30, 2);
+        let snapshot = RwLock::new(encode(std::slice::from_ref(&target), "generation", 2).unwrap());
+        let mut current = Current {
+            targets: vec![target],
+            journal: None,
+            sequence: 2,
+            published_at: now,
+            project_observation: 2,
+            project_observed_at: now,
+        };
+        let good = || Check::Observed {
+            verdict: Verdict::Good,
+            metrics: json!({"latency_ms": 15}),
+        };
+        current
+            .apply("web", 1, good(), "generation", &snapshot)
+            .unwrap();
+        assert_eq!(current.sequence, 2);
+        assert!(current.targets[0].last_success_at.is_none());
+        current
+            .apply("web", 2, good(), "generation", &snapshot)
+            .unwrap();
+        assert_eq!(current.sequence, 3);
+        assert!(current.targets[0].last_success_at.is_some());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn project_details_keep_availability_delivery_and_incidents_with_their_owners() {
@@ -1230,6 +1240,7 @@ mod tests {
                 name: name.into(),
                 kind,
                 ttl_s,
+                worker_revision: 0,
                 health: Health::Unknown,
                 streak: 0,
                 collection: CollectionStatus::Pending,
@@ -1343,6 +1354,7 @@ mod tests {
             name: "Required API".into(),
             kind: "http",
             ttl_s: 30,
+            worker_revision: 0,
             health: Health::Unknown,
             streak: 0,
             collection: CollectionStatus::Pending,
@@ -1416,7 +1428,6 @@ mod tests {
                     published_at: start,
                     project_observation: 1,
                     project_observed_at: start,
-                    http_revision: 0,
                 }),
                 slots: Semaphore::new(4),
                 generation: "late-test".into(),
@@ -1455,6 +1466,7 @@ mod tests {
             name: "Delivery".into(),
             kind: "github",
             ttl_s: 180,
+            worker_revision: 0,
             health: Health::Unknown,
             streak: 0,
             collection: CollectionStatus::Pending,
@@ -1479,12 +1491,11 @@ mod tests {
             published_at: started_at,
             project_observation: 1,
             project_observed_at: started_at,
-            http_revision: 0,
         };
         for _ in 0..4 {
             tokio::time::advance(Duration::from_secs(60)).await;
             state
-                .apply("github", Check::Unchanged, "generation", &snapshot)
+                .apply("github", 0, Check::Unchanged, "generation", &snapshot)
                 .unwrap();
         }
         assert_eq!(state.targets[0].freshness(Instant::now()), "fresh");
@@ -1504,7 +1515,7 @@ mod tests {
             (Check::RateLimited, "rate_limited"),
         ] {
             state
-                .apply("github", check, "generation", &snapshot)
+                .apply("github", 0, check, "generation", &snapshot)
                 .unwrap();
             assert!(matches!(state.targets[0].health, Health::Unknown));
             let target = state.targets[0].as_json(Instant::now()).unwrap();
@@ -1512,7 +1523,7 @@ mod tests {
             assert_eq!(target["metrics"]["workflow"], "cached");
         }
         state
-            .apply("github", Check::Unchanged, "generation", &snapshot)
+            .apply("github", 0, Check::Unchanged, "generation", &snapshot)
             .unwrap();
         assert!(matches!(state.targets[0].health, Health::Ok));
         let target = state.targets[0].as_json(Instant::now()).unwrap();

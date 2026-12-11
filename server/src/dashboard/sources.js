@@ -122,9 +122,9 @@ function renderSources() {
 }
 
 async function loadSources() {
-  const response = await fetchWithTimeout(sourceEndpoint, { headers: { Accept: "application/json" } });
+  const response = await requestJson(sourceEndpoint, { headers: { Accept: "application/json" } });
   if (!response.ok) throw new Error(`${sourceText("Source list returned")} ${response.status}`);
-  const value = await response.json();
+  const value = response.data;
   if (!value || !Array.isArray(value.sources) || !Array.isArray(value.approved_addresses)) {
     throw new Error(sourceText("Source list is invalid"));
   }
@@ -150,7 +150,7 @@ async function saveSourceChange(event) {
   renderSources();
   setSourceFeedback(editingSource ? "Saving source…" : "Adding source…");
   try {
-    const response = await fetchWithTimeout(path, {
+    const response = await requestJson(path, {
       method,
       headers: { "Content-Type": "application/json", "X-OpsGlyph-Intent": sourceIntent() },
       body: JSON.stringify(payload),
@@ -173,7 +173,7 @@ async function removeSource(id) {
   renderSources();
   setSourceFeedback("Removing source…");
   try {
-    const response = await fetchWithTimeout(`${sourceEndpoint}/${encodeURIComponent(id)}`, {
+    const response = await requestJson(`${sourceEndpoint}/${encodeURIComponent(id)}`, {
       method: "DELETE",
       headers: { "X-OpsGlyph-Intent": sourceIntent() },
     });
@@ -196,12 +196,12 @@ async function testSource(source, button) {
   button.textContent = sourceText("Testing…");
   setSourceFeedback(`Testing ${source.name}…`);
   try {
-    const response = await fetchWithTimeout(`${sourceEndpoint}/${encodeURIComponent(source.id)}/test`, {
+    const response = await requestJson(`${sourceEndpoint}/${encodeURIComponent(source.id)}/test`, {
       method: "POST",
       headers: { "X-OpsGlyph-Intent": sourceIntent() },
-    });
+    }, (source.timeout_s ?? 3) * 1000 + REQUEST_TIMEOUT_MS);
     if (!response.ok) throw new Error(`${sourceText("Test returned")} ${response.status}`);
-    const result = await response.json();
+    const result = response.data;
     const latency = Number.isSafeInteger(result.latency_ms)
       ? window.opsGlyphI18n.locale === "fr" ? ` en ${result.latency_ms} ms` : ` in ${result.latency_ms} ms`
       : "";

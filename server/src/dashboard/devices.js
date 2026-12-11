@@ -26,9 +26,9 @@ function hideToken() {
 }
 
 async function loadDevices() {
-  const response = await fetchWithTimeout(deviceEndpoint);
+  const response = await requestJson(deviceEndpoint);
   if (!response.ok) throw new Error(deviceText("Device list unavailable."));
-  pairedDeviceState = await response.json();
+  pairedDeviceState = response.data;
   renderDevices();
 }
 
@@ -65,14 +65,14 @@ async function changeDevice(method, device, button) {
   try {
     const intent = document.querySelector('meta[name="opsglyph-intent"]').content;
     const path = method === "POST" ? deviceEndpoint : `${deviceEndpoint}/${encodeURIComponent(device.id)}`;
-    const response = await fetchWithTimeout(path, {
+    const response = await requestJson(path, {
       method,
       headers: { "X-OpsGlyph-Intent": intent, "Content-Type": "application/json" },
       body: method === "POST" ? JSON.stringify(device) : undefined,
     });
     if (!response.ok) throw new Error(deviceText(response.status === 409 ? "The device limit was reached." : "The change was rejected."));
     if (method === "POST") {
-      const credentials = await response.json();
+      const credentials = response.data;
       if (window.location.hash === "#devices") {
         credentialId.value = credentials.id;
         credentialToken.value = credentials.token;

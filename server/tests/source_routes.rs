@@ -563,7 +563,7 @@ async fn explicit_source_test_uses_the_saved_bounded_timeout() {
 }
 
 #[tokio::test]
-async fn changing_an_http_check_clears_the_previous_last_success() {
+async fn editing_sources_only_invalidates_the_changed_http_check() {
     let (address, _) = mock_http(204).await;
     let directory = temp("sources-last-success-reset");
     fs::create_dir(&directory).unwrap();
@@ -613,6 +613,53 @@ async fn changing_an_http_check_clears_the_previous_last_success() {
     })
     .await
     .unwrap();
+
+    let unchanged = || {
+        dashboard.clone().oneshot(request(
+            Method::GET,
+            "/api/v1/dashboard/snapshot",
+            json!(null),
+            None,
+        ))
+    };
+    for (method, path, body, expected) in [
+        (
+            Method::POST,
+            "/api/v1/admin/sources",
+            source(address, "z"),
+            StatusCode::CREATED,
+        ),
+        (
+            Method::PATCH,
+            "/api/v1/admin/sources/web",
+            value.clone(),
+            StatusCode::OK,
+        ),
+        (
+            Method::DELETE,
+            "/api/v1/admin/sources/z",
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        ),
+    ] {
+        let response = dashboard
+            .clone()
+            .oneshot(request(method, path, body, Some(&proof)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        let snapshot = json_body(unchanged().await.unwrap()).await;
+        let web = snapshot["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "web")
+            .unwrap();
+        assert_eq!(
+            web["metrics"]["last_success_at"], previous,
+            "an unchanged check lost its observation"
+        );
+    }
 
     let mut changed = value;
     changed["expected_status"] = json!(200);
