@@ -43,6 +43,57 @@ struct SourceState {
 
 enum class ProjectGlyph : std::uint8_t { pulse, grid, focus };
 
+enum class RunResult : std::uint8_t { none, reported, passed, failed, cancelled, timed_out, working, queued };
+
+struct ProjectSource {
+    std::array<char, max_target_name_bytes + 1> name{};
+    std::uint32_t valid_for_s = 0;
+    bool present() const { return name.front() != '\0'; }
+};
+
+struct ProjectHttp {
+    ProjectSource source;
+    Health health = Health::unknown;
+    std::optional<std::uint16_t> status;
+    std::optional<std::uint16_t> latency_ms;
+    std::array<char, utc_minute_chars + 1> last_success_utc{};
+};
+
+struct ProjectHost {
+    ProjectSource source;
+    Health health = Health::unknown;
+    std::optional<float> cpu_pct;
+    std::optional<float> ram_pct;
+    std::optional<float> disk_pct;
+};
+
+struct ProjectDelivery {
+    ProjectSource source;
+    CollectionStatus collection = CollectionStatus::legacy;
+    RunResult result = RunResult::none;
+    // Keep an on-screen branch prefix rather than storing three 255-byte names.
+    std::array<char, max_target_name_bytes + 1> branch{};
+    std::array<char, utc_minute_chars + 1> updated_utc{};
+};
+
+struct ProjectIncident {
+    ProjectSource source;
+    bool is_host = false;
+    std::array<char, utc_minute_chars + 1> opened_utc{};
+};
+
+struct ProjectDetails {
+    ProjectHttp http;
+    ProjectHost host;
+    ProjectDelivery delivery;
+    ProjectIncident incident;
+    std::uint32_t fresh_for_s = 0;
+    std::uint8_t fresh = 0;
+    std::uint8_t missing = 0;
+    std::uint8_t open_incidents = 0;
+    bool available = false;
+};
+
 struct ProjectReading {
     ProjectGlyph glyph = ProjectGlyph::pulse;
     Health health = Health::unknown;
@@ -54,6 +105,7 @@ struct ProjectReading {
     std::array<char, max_target_name_bytes + 1> name{};
     std::array<char, 65> source{};
     std::array<char, utc_minute_chars + 1> observed_utc{};
+    ProjectDetails details;
 };
 
 struct Snapshot {
@@ -70,6 +122,9 @@ struct Snapshot {
     std::uint32_t projects_revision = 0;
     std::uint8_t project_count = 0;
     std::array<ProjectReading, max_projects> projects{};
+    bool has_http = false;
+    std::array<char, max_target_name_bytes + 1> http_name{};
+    std::array<char, utc_minute_chars + 1> http_last_success_utc{};
     std::optional<std::uint16_t> latency_ms;
     SourceState http;
     std::uint32_t stale_after_s = 0;

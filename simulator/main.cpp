@@ -185,6 +185,10 @@ void replace_fixture_text(std::string& json, std::string_view from, std::string_
 void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, const fs::path& directory) {
     fs::create_directories(directory);
     auto* window = lv_sdl_window_get_window(display);
+    lv_mem_monitor_t startup_heap{};
+    lv_mem_monitor(&startup_heap);
+    std::cerr << "LVGL startup pool: " << startup_heap.free_size << " B free, "
+              << startup_heap.free_biggest_size << " B largest block\n";
     press(window, SDLK_RETURN);
     press(window, SDLK_TAB);
     press(window, SDLK_RETURN);
@@ -304,6 +308,55 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     rendered("Source current");
     save("infra");
 
+    constexpr std::string_view probe_only_json = R"({
+        "schema_version":1,"generation":"demo-probe-only","sequence":1,"mode":"demo",
+        "generated_at":"2026-12-03T12:05:00Z",
+        "summary":{"health":"ok","fresh":1,"total":1,"open_incidents":0},
+        "targets":[{"id":"demo-http","name":"DEMO Web API","kind":"http","health":"ok",
+            "freshness":"fresh","ttl_s":60,"observed_at":"2026-12-03T12:05:00Z",
+            "metrics":{"latency_ms":73,"last_success_at":"2026-12-03T12:05:00Z"},"sparkline":[73]}],
+        "projects":{"revision":1,"observation":1,"items":[{"id":"demo-project",
+            "name":"DEMO Web","glyph":"pulse","health":"ok","required":1,"verified_required":1,
+            "total":1,"valid_for_s":60,"coverage_for_s":60,"source":null,"observed_at":null}]},
+        "incidents":[],"truncated":false
+    })";
+    SnapshotState probe_only;
+    require(probe_only.accept(probe_only_json, 10'000), "HTTP-only snapshot was rejected");
+    scene.show_delivery(probe_only, 10'000);
+    rendered("DEMO Web API");
+    rendered("Responding");
+    rendered("73 ms");
+    rendered("Last HTTP success 2026-12-03 12:05 UTC");
+    require(!visible_label(root, "CPU"), "An HTTP-only project showed host metrics");
+    save("infra-http");
+
+    scene.show_delivery(probe_only, 71'000);
+    rendered("Unknown");
+    rendered("Last HTTP success 2026-12-03 12:05 UTC");
+    require(!visible_label(root, "73 ms"), "Infra treated an expired latency as current");
+
+    scene.select_view(View::events);
+    rendered("No incidents in last snapshot");
+    rendered("Last HTTP success 2026-12-03 12:05 UTC");
+    scene.show_delivery(probe_only, 10'000);
+    rendered("No reported incidents");
+    rendered("Source: DEMO Web API");
+    rendered("Last HTTP success 2026-12-03 12:05 UTC");
+    save("events-http-clear");
+
+    scene.select_view(View::overview);
+    rendered("DEMO Web");
+    rendered("73 ms");
+    save("pulse-single-project");
+    click_at(window, 156, 23);
+    rendered("Required verified  1 / 1   |   Assigned  1");
+    rendered("System");
+    click_at(window, 156, 23);
+    rendered("73 ms");
+    scene.select_view(View::delivery);
+    rendered("No GitHub Actions source");
+    require(!visible_label(root, "Latest GitHub Actions run"), "An unconfigured Delivery card claimed a run");
+
     Snapshot delivery;
     delivery.mode = opsglyph::Mode::demo;
     delivery.health = opsglyph::Health::ok;
@@ -332,6 +385,7 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     save("events");
 
     const auto verify_before = [](lv_obj_t* first, lv_obj_t* second, const char* message) {
+        lv_obj_update_layout(first);
         lv_area_t a{}, b{};
         lv_obj_get_coords(first, &a);
         lv_obj_get_coords(second, &b);
@@ -650,6 +704,84 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     rendered("Healthy");
     rendered("No active signals");
 
+    Snapshot portfolio;
+    require(opsglyph::parse_snapshot(read_fixture(fixtures / "project-views.json"), portfolio),
+            "The grouped screen fixture was rejected");
+    const auto tap_label = [&](const char* text) {
+        auto* object = rendered(text);
+        lv_obj_update_layout(object);
+        lv_area_t bounds{};
+        lv_obj_get_coords(object, &bounds);
+        click_at(window, (bounds.x1 + bounds.x2) / 2, (bounds.y1 + bounds.y2) / 2);
+    };
+    const opsglyph::DeliveryStatus project_replay{false, false, 0, true, true};
+    scene.select_view(View::overview);
+    scene.show_snapshot(portfolio, project_replay);
+    rendered("Projects");
+    rendered("Local replay");
+    rendered("1 needs attention");
+    lv_obj_update_layout(root);
+    lv_area_t urgent{}, nominal{};
+    lv_obj_get_coords(rendered("QRProducer"), &urgent);
+    lv_obj_get_coords(rendered("EverPro"), &nominal);
+    require(urgent.y1 < nominal.y1, "The confirmed project incident must lead Pulse");
+    save("multi-pulse");
+    tap_label("QRProducer");
+    rendered("Project sources");
+    rendered("QRProducer HTTPS");
+    rendered("HTTP 503");
+    require(!visible_label(root, "deploy-vps.yml"), "Focus mixed projects' sources");
+    save("multi-focus");
+    scene.select_view(View::infra);
+    rendered("HTTP 503");
+    rendered("200 / 73 ms");
+    save("multi-infra");
+    scene.select_view(View::delivery);
+    rendered("Latest deployments");
+    rendered("No GitHub source");
+    rendered("Run passed");
+    rendered("12-11 09:00 UTC");
+    verify_before(rendered("EverPro"), rendered("QRProducer"), "Delivery used service-health order");
+    save("multi-delivery");
+    scene.select_view(View::events);
+    rendered("QRProducer");
+    rendered("Opened 2026-12-11 09:04 UTC");
+    require(!visible_label(root, "EverPro HTTPS"), "Events attributed QRProducer's incident to EverPro");
+    save("multi-events");
+
+    scene.show_snapshot(portfolio, {true, false, 46, true, false, 46});
+    rendered("Earlier report");
+    scene.select_view(View::infra);
+    require(!visible_label(root, "HTTP 503"), "An expired HTTP result was shown as current");
+    scene.select_view(View::delivery);
+    scene.show_snapshot(portfolio, {false, false, 1, true, false, 1});
+    require(!visible_label(root, "Run passed"), "An offline run was shown as current");
+
+    auto single_project = portfolio;
+    single_project.project_count = 1;
+    ++single_project.projects_revision;
+    scene.select_view(View::overview);
+    scene.show_snapshot(single_project, project_replay);
+    rendered("Project health");
+    rendered("2 / 2 sources fresh");
+    save("single-pulse");
+    tap_label("Project details");
+    rendered("Project sources");
+    rendered("deploy-vps.yml");
+    save("single-focus");
+    scene.select_view(View::infra);
+    rendered("Responding");
+    rendered("73 ms");
+    save("single-infra");
+    scene.select_view(View::delivery);
+    rendered("Latest deployment");
+    rendered("Updated 2026-12-11 09:00 UTC");
+    save("single-delivery");
+    scene.select_view(View::events);
+    rendered("No open incidents");
+    require(!visible_label(root, "QRProducer HTTPS"), "Single Events used aggregate incidents");
+    save("single-events");
+
     std::array<double, 90> samples{};
     for (std::size_t index = 0; index < samples.size(); ++index) {
         const auto before = Clock::now();
@@ -668,6 +800,22 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     std::cout << "SDL: keyboard/pointer navigation, " << frames << " authentic 480x320 frames, " << samples.size()
               << " shared view updates, p95 " << p95 << " ms\n";
     require(p95 <= 100, "Desktop redraw exceeded its p95 budget of 100 ms");
+
+    std::size_t largest_floor = startup_heap.free_biggest_size;
+    for (std::size_t index = 0; index < samples.size(); ++index) {
+        const auto before = Clock::now();
+        scene.show_snapshot(index % 2 == 0 ? portfolio : single_project, project_replay);
+        scene.select_view(static_cast<View>((index / 2) % 4));
+        lv_refr_now(display);
+        samples[index] = std::chrono::duration<double, std::milli>(Clock::now() - before).count();
+        lv_mem_monitor_t pool{};
+        lv_mem_monitor(&pool);
+        largest_floor = std::min(largest_floor, pool.free_biggest_size);
+    }
+    std::sort(samples.begin(), samples.end());
+    std::cout << "SDL projects: " << samples.size() << " single and multi-project redraws, p95 "
+              << samples[85] << " ms, smallest largest LVGL block " << largest_floor << " B\n";
+    require(samples[85] <= 100, "Project redraw exceeded its p95 budget of 100 ms");
 }
 
 struct Options {

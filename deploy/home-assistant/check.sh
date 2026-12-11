@@ -42,11 +42,14 @@ network=$(docker_local network create --internal --subnet 172.30.32.0/24 "$name"
 printf '%s\n' "$network" > "$stage/network"
 volume=$(docker_local volume create "$name")
 printf '%s\n' "$volume" > "$stage/volume"
+app_config=$(docker_local volume create "$name-config")
+printf '%s\n' "$app_config" > "$stage/volume1"
 
 start_app() {
     container=$(docker_local run --detach --cidfile "$stage/container" \
         --network "$network" --ip 172.30.32.3 \
         --mount "type=volume,source=$volume,target=/data" \
+        --mount "type=volume,source=$app_config,target=/config,readonly" \
         --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
         --security-opt no-new-privileges --health-interval 1s --health-start-period 0s "$image")
 }
@@ -222,12 +225,21 @@ echo 'Supervisor options selected LIVE and the authorized HTTP endpoint passed a
 docker_local rm "$container" >/dev/null
 rm -- "$stage/container"
 docker_local run --rm --network none --mount "type=volume,source=$volume,target=/data" \
+    --mount "type=volume,source=$app_config,target=/config" \
     --entrypoint sh "$image" -ec '
         umask 077
         printf "%s\n" "$1" > /data/options.json
-    ' options '{"profile":"live","host_metrics":false,"device_access":true,"device_address":"172.30.32.3","approved_http_addresses":[]}'
+        printf "opsglyph-check-placeholder\n" > /config/github-actions.token
+        chown 10001:10001 /config/github-actions.token
+    ' options '{"profile":"live","host_metrics":false,"device_access":true,"device_address":"172.30.32.3","approved_http_addresses":[],"github_repository":"example/service","github_branch":"","github_workflow":"deploy.yml"}'
 start_app
 wait_ready
+docker_local exec --user 10001:10001 "$container" jq -e '
+    .github | length == 1 and (.[0] | .owner == "example" and .repository == "service"
+        and .branch == "main" and .workflow == "deploy.yml"
+        and .token_file == "/config/github-actions.token")
+' /run/opsglyph-options.json >/dev/null
+echo 'GitHub Actions accepted a blank branch as main and loaded the private token file on the isolated network.'
 docker_local exec --user 10001:10001 "$container" sh -ec '
     [ "$(stat -c %a /data/opsglyph/tls)" = 700 ]
     [ "$(stat -Lc %a /data/opsglyph/tls/current)" = 700 ]

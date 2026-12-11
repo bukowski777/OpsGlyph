@@ -247,7 +247,8 @@ bool read_targets(JsonArrayConst targets, bool truncated, Snapshot& next) {
         if (kind != "http") {
             continue;
         }
-        const auto latency = target["metrics"]["latency_ms"];
+        const auto metrics = target["metrics"];
+        const auto latency = metrics["latency_ms"];
         if (!latency.isNull() && !latency.is<std::uint16_t>()) {
             return false;
         }
@@ -262,7 +263,11 @@ bool read_targets(JsonArrayConst targets, bool truncated, Snapshot& next) {
             ++count;
         }
         if (first_http) {
-            next.http = source_state(target);
+            next.has_http = true;
+            next.http = state;
+            // Keep the observation readable with a generic label if the source name is unavailable.
+            copy_text(target["name"], next.http_name, true);
+            read_utc_minute(text_of(metrics["last_success_at"].as<JsonString>()), next.http_last_success_utc);
             if (!latency.isNull()) {
                 next.latency_ms = latency.as<std::uint16_t>();
             }
@@ -306,6 +311,139 @@ void read_utc_minute(std::string_view utc, std::array<char, utc_minute_chars + 1
     output[10] = ' ';
 }
 
+bool read_validity(JsonVariantConst value, std::uint32_t& output) {
+    if (!value.is<std::uint32_t>() || value.as<std::uint32_t>() > 86'400) return false;
+    output = value.as<std::uint32_t>();
+    return true;
+}
+
+bool read_unsigned_metric(JsonVariantConst value, std::optional<std::uint16_t>& output) {
+    if (value.isNull()) return true;
+    if (!value.is<std::uint16_t>()) return false;
+    output = value.as<std::uint16_t>();
+    return true;
+}
+
+CollectionStatus collection_from(std::string_view value) {
+    if (value == "pending") return CollectionStatus::pending;
+    if (value == "current") return CollectionStatus::current;
+    if (value == "unavailable") return CollectionStatus::unavailable;
+    if (value == "rate_limited") return CollectionStatus::rate_limited;
+    return CollectionStatus::legacy;
+}
+
+RunResult run_result(JsonObjectConst run) {
+    const auto status = text_of(run["status"].as<JsonString>());
+    if (status == "in_progress") return RunResult::working;
+    if (status == "queued" || status == "pending" || status == "waiting" || status == "requested") {
+        return RunResult::queued;
+    }
+    const auto conclusion = text_of(run["conclusion"].as<JsonString>());
+    if (status == "completed") {
+        if (conclusion == "success") return RunResult::passed;
+        if (conclusion == "failure") return RunResult::failed;
+        if (conclusion == "cancelled") return RunResult::cancelled;
+        if (conclusion == "timed_out") return RunResult::timed_out;
+    }
+    return RunResult::reported;
+}
+
+bool read_project_workflow(JsonVariantConst value, ProjectDelivery& delivery) {
+    if (value.isNull()) return true;
+    const auto run = value.as<JsonObjectConst>();
+    const auto branch = text_of(run["branch"].as<JsonString>());
+    if (!run["status"].is<const char*>() || !run["branch"].is<const char*>() ||
+        branch.size() > max_workflow_branch_bytes || branch.find('\0') != branch.npos) {
+        return false;
+    }
+    auto length = std::min(branch.size(), delivery.branch.size() - 1);
+    if (length < branch.size()) {
+        while (length > 0 && (static_cast<unsigned char>(branch[length]) & 0xC0) == 0x80) --length;
+    }
+    if (length) std::memcpy(delivery.branch.data(), branch.data(), length);
+    read_utc_minute(text_of(run["updated_at"].as<JsonString>()), delivery.updated_utc);
+    delivery.result = run_result(run);
+    return true;
+}
+
+using SelectedSourceIds = std::array<std::string_view, max_projects * 3>;
+
+bool read_project_details(JsonVariantConst value, ProjectReading& project, SelectedSourceIds& source_ids) {
+    if (value.isUnbound()) return true;
+    auto& details = project.details;
+    if (!value["fresh"].is<std::uint8_t>() || !value["missing"].is<std::uint8_t>() ||
+        !value["open_incidents"].is<std::uint8_t>() || !read_validity(value["fresh_for_s"], details.fresh_for_s)) {
+        return false;
+    }
+    details.fresh = value["fresh"].as<std::uint8_t>();
+    details.missing = value["missing"].as<std::uint8_t>();
+    details.open_incidents = value["open_incidents"].as<std::uint8_t>();
+    if (details.fresh + details.missing > project.total || details.open_incidents + details.missing > project.total ||
+        (details.fresh == 0) != (details.fresh_for_s == 0)) {
+        return false;
+    }
+    const auto read_source = [&](JsonVariantConst entry, ProjectSource& source) {
+        const auto id = text_of(entry["id"].as<JsonString>());
+        if (id.empty() || id.size() > 64 || !std::all_of(id.begin(), id.end(), [](char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                       (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+            }) || std::find(source_ids.begin(), source_ids.end(), id) != source_ids.end()) {
+            return false;
+        }
+        const auto slot = std::find(source_ids.begin(), source_ids.end(), std::string_view{});
+        if (slot == source_ids.end()) return false;
+        *slot = id;
+        return copy_text(entry["name"], source.name) && read_validity(entry["valid_for_s"], source.valid_for_s);
+    };
+    const auto http = value["http"];
+    if (!http.isNull()) {
+        if (!read_source(http, details.http.source) || !http["health"].is<const char*>() ||
+            !read_unsigned_metric(http["status"], details.http.status) ||
+            !read_unsigned_metric(http["latency_ms"], details.http.latency_ms) ||
+            (details.http.status && (*details.http.status < 100 || *details.http.status > 999))) {
+            return false;
+        }
+        details.http.health = health_from(text_of(http["health"].as<JsonString>()));
+        read_utc_minute(text_of(http["last_success_at"].as<JsonString>()), details.http.last_success_utc);
+    }
+    const auto host = value["host"];
+    if (!host.isNull()) {
+        if (!read_source(host, details.host.source) || !host["health"].is<const char*>() ||
+            !read_percent(host["cpu_pct"], details.host.cpu_pct) || !read_percent(host["ram_pct"], details.host.ram_pct) ||
+            !read_percent(host["disk_pct"], details.host.disk_pct)) {
+            return false;
+        }
+        details.host.health = health_from(text_of(host["health"].as<JsonString>()));
+    }
+    const auto delivery = value["delivery"];
+    if (!delivery.isNull()) {
+        if (!read_source(delivery, details.delivery.source) || !delivery["collection_status"].is<const char*>() ||
+            !read_project_workflow(delivery["workflow"], details.delivery)) {
+            return false;
+        }
+        details.delivery.collection = collection_from(text_of(delivery["collection_status"].as<JsonString>()));
+    }
+    if (details.http.source.present() + details.host.source.present() + details.delivery.source.present() +
+            details.missing > project.total) {
+        return false;
+    }
+    const auto incident = value["incident"];
+    if (incident.isNull() != (details.open_incidents == 0)) return false;
+    if (!incident.isNull()) {
+        const auto kind = text_of(incident["kind"].as<JsonString>());
+        if ((kind != "http" && kind != "host") ||
+            !copy_text(incident["name"], details.incident.source.name) ||
+            !read_validity(incident["valid_for_s"], details.incident.source.valid_for_s)) {
+            return false;
+        }
+        details.incident.is_host = kind == "host";
+        read_utc_minute(text_of(incident["opened_at"].as<JsonString>()), details.incident.opened_utc);
+        if (!details.incident.opened_utc.front()) return false;
+    }
+    details.available = true;
+    return true;
+}
+
 bool read_projects(JsonVariantConst view, Snapshot& next) {
     if (view.isUnbound()) return true;
     const auto items = view["items"].as<JsonArrayConst>();
@@ -317,6 +455,7 @@ bool read_projects(JsonVariantConst view, Snapshot& next) {
     }
     next.projects_revision = revision.as<std::uint32_t>();
     next.project_observation = observation.as<std::uint64_t>();
+    SelectedSourceIds source_ids{};
     for (JsonObjectConst item : items) {
         auto& project = next.projects[next.project_count++];
         if (!copy_text(item["name"], project.name) || !copy_text(item["source"], project.source, true) ||
@@ -345,6 +484,7 @@ bool read_projects(JsonVariantConst view, Snapshot& next) {
             project.health = Health::unknown;
         }
         read_utc_minute(text_of(item["observed_at"].as<JsonString>()), project.observed_utc);
+        if (!read_project_details(item["details"], project, source_ids)) return false;
     }
     return true;
 }

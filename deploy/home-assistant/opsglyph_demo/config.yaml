@@ -1,5 +1,5 @@
 name: OpsGlyph
-version: "0.4.0"
+version: "0.4.2"
 slug: opsglyph_demo
 description: Configure and view the OpsGlyph operations dashboard
 arch:
@@ -14,6 +14,10 @@ panel_title: OpsGlyph
 panel_icon: mdi:view-dashboard-outline
 panel_admin: true
 backup: cold
+map:
+  - type: app_config
+    read_only: true
+    path: /config
 environment:
   OPSGLYPH_HA_HOST_NETWORK: "1"
 options:
@@ -22,6 +26,9 @@ options:
   device_access: false
   device_address: ""
   approved_http_addresses: []
+  github_repository: ""
+  github_branch: main
+  github_workflow: ""
 schema:
   profile: "list(demo|live)"
   host_metrics: bool
@@ -29,3 +36,6 @@ schema:
   device_address: str
   approved_http_addresses:
     - str
+  github_repository: str
+  github_branch: str
+  github_workflow: str

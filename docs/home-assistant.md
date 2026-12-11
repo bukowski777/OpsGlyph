@@ -30,7 +30,9 @@ The build produces `.build/home-assistant/opsglyph-demo-arm64.tar.gz` and its `.
 
 The standard loopback endpoint rotates its private seven-day DEMO certificate when the app starts. Home Assistant's Ingress mediates access to the web editor and remains restricted to an authenticated `system-admin` forwarded by the trusted Supervisor peer.
 
-Version 0.4.0 accepts **Configuration → profile → live**. Supply the approved sockets and restart OpsGlyph to add or test the corresponding endpoints from **Sources**. See [LIVE source configuration](sources.md#home-assistant).
+Select **Configuration → profile → live**, supply the approved sockets and restart OpsGlyph to add or test the corresponding endpoints from **Sources**. Version 0.4.1 adds optional GitHub Actions collection for Delivery. See [LIVE source configuration](sources.md#home-assistant).
+
+Version 0.4.2 adds source details to the grouped LIVE snapshot. Assign the checks and workflow to their projects from **Projects**. A compatible terminal can then show per-project Infra, Delivery, Events and Focus. Choose **System** on the terminal to see the aggregate.
 
 ## Authorize one LAN terminal
 

@@ -86,29 +86,38 @@ impl HttpProbe {
     }
 
     pub async fn collect(&self) -> ProbeResult {
+        self.collect_with_status().await.0
+    }
+
+    pub(crate) async fn collect_with_status(&self) -> (ProbeResult, Option<u16>) {
         let started = Instant::now();
         match self.client.get(self.endpoint.clone()).send().await {
-            Ok(response)
-                if matches!(
-                    response.status(),
+            Ok(response) => {
+                let status = response.status();
+                let result = if matches!(
+                    status,
                     StatusCode::UNAUTHORIZED
                         | StatusCode::FORBIDDEN
                         | StatusCode::TOO_MANY_REQUESTS
-                ) =>
-            {
-                ProbeResult::Unknown
+                ) {
+                    ProbeResult::Unknown
+                } else if status == self.expected {
+                    ProbeResult::Healthy {
+                        latency_ms: u16::try_from(started.elapsed().as_millis())
+                            .unwrap_or(u16::MAX),
+                    }
+                } else {
+                    ProbeResult::Failed
+                };
+                (result, Some(status.as_u16()))
             }
-            Ok(response) if response.status() == self.expected => ProbeResult::Healthy {
-                latency_ms: u16::try_from(started.elapsed().as_millis()).unwrap_or(u16::MAX),
-            },
-            Ok(_) => ProbeResult::Failed,
             Err(error)
                 if error.is_timeout()
                     || (self.endpoint.scheme() == "http" && error.is_connect()) =>
             {
-                ProbeResult::Failed
+                (ProbeResult::Failed, None)
             }
-            Err(_) => ProbeResult::Unknown,
+            Err(_) => (ProbeResult::Unknown, None),
         }
     }
 }

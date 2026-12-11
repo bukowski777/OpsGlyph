@@ -10,6 +10,7 @@
 #include <ctime>
 #include <new>
 #include <string_view>
+#include <utility>
 
 namespace opsglyph {
 namespace {
@@ -91,64 +92,71 @@ bool readBoundedBody(HTTPClient& request, std::array<char, max_snapshot_bytes + 
   return size > 0;
 }
 
-PollEvent fetch(const DeviceConfig& config, String& etag,
-                std::array<char, max_snapshot_bytes + 1>& body) {
-  PollEvent event;
+void fetch(const DeviceConfig& config, String& etag,
+           std::array<char, max_snapshot_bytes + 1>& body, PollEvent& event) {
   event.received_ms = monotonicMs();
-  WiFiClientSecure client;
-  client.setCACert(config.ca_pem.data());
-  client.setHandshakeTimeout(3);
-  client.setTimeout(kRequestDeadlineMs);
+  std::size_t size = 0;
+  bool body_ready = false;
+  std::uint32_t request_started_ms = 0;
+  String response_etag;
+  {
+    WiFiClientSecure client;
+    client.setCACert(config.ca_pem.data());
+    client.setHandshakeTimeout(3);
+    client.setTimeout(kRequestDeadlineMs);
 
-  HTTPClient request;
-  request.setConnectTimeout(1'500);
-  request.setTimeout(kRequestDeadlineMs);
-  request.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-  request.useHTTP10(true);
-  if (!request.begin(client, config.endpoint.data())) {
-    return event;
-  }
-  const char* response_headers[] = {"ETag", "X-OpsGlyph-Project-Age"};
-  request.collectHeaders(response_headers, std::size(response_headers));
-  request.addHeader("Accept", "application/json");
-  request.addHeader("Accept-Encoding", "identity");
-  request.addHeader("X-OpsGlyph-View", "projects");
-  request.addHeader("Authorization", String("Bearer ") + config.device_token.data());
-  request.addHeader("X-OpsGlyph-Device", config.device_id.data());
-  if (!etag.isEmpty()) {
-    request.addHeader("If-None-Match", etag);
+    HTTPClient request;
+    request.setConnectTimeout(1'500);
+    request.setTimeout(kRequestDeadlineMs);
+    request.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    request.useHTTP10(true);
+    if (!request.begin(client, config.endpoint.data())) {
+      return;
+    }
+    const char* response_headers[] = {"ETag", "X-OpsGlyph-Project-Age"};
+    request.collectHeaders(response_headers, std::size(response_headers));
+    request.addHeader("Accept", "application/json");
+    request.addHeader("Accept-Encoding", "identity");
+    request.addHeader("X-OpsGlyph-View", "projects");
+    request.addHeader("Authorization", String("Bearer ") + config.device_token.data());
+    request.addHeader("X-OpsGlyph-Device", config.device_id.data());
+    if (!etag.isEmpty()) {
+      request.addHeader("If-None-Match", etag);
+    }
+
+    request_started_ms = millis();
+    const auto status = request.GET();
+    if (status == HTTP_CODE_NOT_MODIFIED) {
+      event.kind = PollEventKind::not_modified;
+    } else if (status == HTTP_CODE_OK) {
+      body_ready = millis() - request_started_ms < kRequestDeadlineMs &&
+                   readBoundedBody(request, body, size, request_started_ms);
+      if (body_ready) {
+        const auto project_age = request.header("X-OpsGlyph-Project-Age");
+        event.project_age_s = project_age_from_header({project_age.c_str(), project_age.length()});
+        response_etag = request.header("ETag");
+      } else {
+        event.kind = PollEventKind::body_rejected;
+      }
+    }
+    request.end();
   }
 
-  const auto request_started_ms = millis();
-  const auto status = request.GET();
-  if (status == HTTP_CODE_NOT_MODIFIED) {
-    event.kind = PollEventKind::not_modified;
-  } else if (status == HTTP_CODE_OK) {
-    std::size_t size = 0;
-    Snapshot parsed;
-    if (millis() - request_started_ms < kRequestDeadlineMs &&
-        readBoundedBody(request, body, size, request_started_ms) &&
-        parse_snapshot(std::string_view(body.data(), size), parsed)) {
+  // Release the TLS buffers before deserializing the response into the poll event.
+  if (body_ready) {
+    if (parse_snapshot(std::string_view(body.data(), size), event.snapshot)) {
       event.kind = PollEventKind::updated;
-      event.snapshot = parsed;
-      const auto project_age = request.header("X-OpsGlyph-Project-Age");
-      event.project_age_s = project_age_from_header({project_age.c_str(), project_age.length()});
-      const auto response_etag = request.header("ETag");
       if (response_etag.length() <= 256 && response_etag.indexOf('\r') < 0 &&
           response_etag.indexOf('\n') < 0) {
-        etag = response_etag;
+        etag = std::move(response_etag);
       }
+      const auto request_ms = millis() - request_started_ms + 1U;
+      event.project_age_s = project_age_at_receipt(event.project_age_s, request_ms);
     } else {
       event.kind = PollEventKind::response_rejected;
     }
   }
-  request.end();
   event.received_ms = monotonicMs();
-  if (event.kind == PollEventKind::updated) {
-    const auto request_ms = millis() - request_started_ms + 1U;
-    event.project_age_s = project_age_at_receipt(event.project_age_s, request_ms);
-  }
-  return event;
 }
 
 }  // namespace
@@ -189,11 +197,15 @@ bool DevicePoller::takeLatest(PollEvent& event) {
   return available;
 }
 
+std::uint32_t DevicePoller::stackHighWaterBytes() const {
+  return task_ == nullptr ? 0 : uxTaskGetStackHighWaterMark(task_);
+}
+
 void DevicePoller::taskEntry(void* context) {
   static_cast<DevicePoller*>(context)->run();
 }
 
-void DevicePoller::publish(PollEvent event) {
+void DevicePoller::publish(const PollEvent& event) {
   if (xSemaphoreTake(latest_mutex_, portMAX_DELAY) == pdTRUE) {
     latest_ = event;
     has_latest_ = true;
@@ -211,7 +223,7 @@ void DevicePoller::run() {
     } else if (!ensureTrustedClock(storage_->config)) {
       event.kind = PollEventKind::clock_invalid;
     } else {
-      event = fetch(storage_->config, etag, storage_->body);
+      fetch(storage_->config, etag, storage_->body, event);
     }
     publish(event);
     const bool connected = event.kind == PollEventKind::updated ||

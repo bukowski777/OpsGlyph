@@ -29,7 +29,9 @@ Delivery shows the configured source name, workflow outcome, update time in UTC 
 
 ## Home Assistant
 
-In the OpsGlyph app's **Configuration** tab, choose `live` and enter any approved sockets under `approved_http_addresses`. Enable `host_metrics` to sample the resources visible to the app container and its `/data` mount. Restart OpsGlyph, open **Open Web UI**, then select **Sources**. Home Assistant administrators control both the approved destinations and the sources. The GitHub token-file profile is available on the native service. [Home Assistant app options](https://contributors.home-assistant.io/apps/guides/options/)
+In the OpsGlyph app's **Configuration** tab, choose `live` and enter any approved sockets under `approved_http_addresses`. Enable `host_metrics` to sample the resources visible to the app container and its `/data` mount. Restart OpsGlyph, open **Open Web UI**, then select **Sources**. Home Assistant administrators control both the approved destinations and the sources. [Home Assistant app options](https://contributors.home-assistant.io/apps/guides/options/)
+
+To enable **Delivery**, provision a fine-grained GitHub token with **Actions: read** for the selected repository. For a local installation, install it at `/app_configs/local_opsglyph_demo/github-actions.token`, owned by `10001:10001` with mode `0600`. OpsGlyph reads the file at `/config/github-actions.token` through a read-only mount of its dedicated configuration directory. Provision the file before enabling collection. In **Configuration**, set `github_repository` to `OWNER/REPOSITORY`, `github_branch` to the branch to watch and `github_workflow` to its workflow filename or ID. The branch defaults to `main`. An empty workflow selects the latest run for the branch. Restart the app to apply the options or rotate the token. Clear `github_repository` and restart to disable GitHub collection.
 
 ## Display pairing and layout
 

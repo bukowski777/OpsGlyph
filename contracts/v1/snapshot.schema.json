@@ -64,7 +64,75 @@
         "coverage_for_s": {"type": "integer", "minimum": 0, "maximum": 86400},
         "total": {"type": "integer", "minimum": 0, "maximum": 32},
         "source": {"type": ["string", "null"], "minLength": 1, "maxLength": 64},
-        "observed_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]}
+        "observed_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]},
+        "details": {"$ref": "#/$defs/projectDetails"}
+      }
+    },
+    "projectSource": {
+      "type": "object",
+      "required": ["id", "name", "valid_for_s"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 48},
+        "valid_for_s": {"type": "integer", "minimum": 0, "maximum": 86400}
+      }
+    },
+    "projectDetails": {
+      "description": "Optional bounded details assigned to this project. Validity is relative to the project observation, using X-OpsGlyph-Project-Age. A null source represents absence from the resolved configuration. The missing count identifies unresolved assignments.",
+      "type": "object",
+      "required": ["fresh", "fresh_for_s", "missing", "open_incidents", "http", "host", "delivery", "incident"],
+      "properties": {
+        "fresh": {"type": "integer", "minimum": 0, "maximum": 32},
+        "fresh_for_s": {"type": "integer", "minimum": 0, "maximum": 86400},
+        "missing": {"type": "integer", "minimum": 0, "maximum": 32},
+        "open_incidents": {"type": "integer", "minimum": 0, "maximum": 32},
+        "http": {"anyOf": [{"type": "null"}, {
+          "$ref": "#/$defs/projectSource",
+          "required": ["health", "status", "latency_ms", "last_success_at"],
+          "properties": {
+            "health": {"$ref": "#/$defs/health"},
+            "status": {"type": ["integer", "null"], "minimum": 100, "maximum": 999},
+            "latency_ms": {"anyOf": [{"$ref": "#/$defs/latency"}, {"type": "null"}]},
+            "last_success_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]}
+          }
+        }]},
+        "host": {"anyOf": [{"type": "null"}, {
+          "$ref": "#/$defs/projectSource",
+          "required": ["health", "cpu_pct", "ram_pct", "disk_pct"],
+          "properties": {
+            "health": {"$ref": "#/$defs/health"},
+            "cpu_pct": {"$ref": "#/$defs/percent"},
+            "ram_pct": {"$ref": "#/$defs/percent"},
+            "disk_pct": {"$ref": "#/$defs/percent"}
+          }
+        }]},
+        "delivery": {"anyOf": [{"type": "null"}, {
+          "$ref": "#/$defs/projectSource",
+          "required": ["collection_status", "workflow"],
+          "properties": {
+            "collection_status": {"enum": ["pending", "current", "unavailable", "rate_limited"]},
+            "workflow": {
+              "type": ["object", "null"],
+              "required": ["status", "conclusion", "branch", "updated_at"],
+              "properties": {
+                "status": {"type": "string", "maxLength": 40},
+                "conclusion": {"type": ["string", "null"], "maxLength": 40},
+                "branch": {"type": "string", "maxLength": 255},
+                "updated_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]}
+              }
+            }
+          }
+        }]},
+        "incident": {
+          "type": ["object", "null"],
+          "required": ["name", "kind", "valid_for_s", "opened_at"],
+          "properties": {
+            "name": {"type": "string", "minLength": 1, "maxLength": 48},
+            "kind": {"enum": ["http", "host"]},
+            "valid_for_s": {"type": "integer", "minimum": 0, "maximum": 86400},
+            "opened_at": {"$ref": "#/$defs/utc"}
+          }
+        }
       }
     },
     "target": {

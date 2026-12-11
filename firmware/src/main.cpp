@@ -134,13 +134,14 @@ void printMemoryAndTiming(const char* phase) {
   Serial.printf(
       "METRIC phase=%s heap_internal_free=%lu heap_internal_min=%lu "
       "heap_internal_largest=%lu stack_bytes=%u flush_count=%lu "
-      "flush_avg_us=%lu flush_max_us=%lu\n",
+      "flush_avg_us=%lu flush_max_us=%lu net_stack_bytes=%lu\n",
       phase, static_cast<unsigned long>(heap_caps_get_free_size(internal8Bit)),
       static_cast<unsigned long>(heap_caps_get_minimum_free_size(internal8Bit)),
       static_cast<unsigned long>(heap_caps_get_largest_free_block(internal8Bit)),
       static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
       static_cast<unsigned long>(flushCount), static_cast<unsigned long>(averageFlushUs),
-      static_cast<unsigned long>(maxFlushUs));
+      static_cast<unsigned long>(maxFlushUs),
+      static_cast<unsigned long>(devicePoller.stackHighWaterBytes()));
 }
 
 void drawCross(int32_t x, int32_t y, uint16_t color) {
@@ -377,8 +378,9 @@ void consumeNetwork(uint64_t nowMs) {
   switch (event.kind) {
     case opsglyph::PollEventKind::updated:
       networkState.accept_snapshot(event.snapshot, event.received_ms, event.project_age_s);
-      Serial.printf("NETWORK state=updated sequence=%llu\n",
-                    static_cast<unsigned long long>(event.snapshot.sequence));
+      Serial.printf("NETWORK state=updated sequence=%llu projects=%u\n",
+                    static_cast<unsigned long long>(event.snapshot.sequence),
+                    static_cast<unsigned>(event.snapshot.project_count));
       break;
     case opsglyph::PollEventKind::not_modified:
       Serial.println(networkState.confirm_not_modified() ? "NETWORK state=not-modified" :
@@ -387,6 +389,10 @@ void consumeNetwork(uint64_t nowMs) {
     case opsglyph::PollEventKind::clock_invalid:
       networkState.mark_offline();
       Serial.println("NETWORK state=offline reason=clock-invalid");
+      break;
+    case opsglyph::PollEventKind::body_rejected:
+      networkState.mark_offline();
+      Serial.println("NETWORK state=offline reason=body-rejected");
       break;
     case opsglyph::PollEventKind::response_rejected:
       networkState.mark_offline();

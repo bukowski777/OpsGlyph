@@ -1,7 +1,7 @@
 FROM docker.io/library/alpine:3.24.4@sha256:1829893486be257df5049ab3b7fc95afbd0fc09d89803cbc580bda1ba5386b29
 
 ARG BUILD_ARCH=aarch64
-ARG BUILD_VERSION=0.4.0
+ARG BUILD_VERSION=0.4.1
 LABEL io.hass.type="app" io.hass.arch="$BUILD_ARCH" io.hass.version="$BUILD_VERSION"
 
 RUN apk upgrade --no-cache \

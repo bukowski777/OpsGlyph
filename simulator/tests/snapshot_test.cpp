@@ -89,6 +89,22 @@ int main(int argc, char** argv) {
         const auto healthy = fixture(argv[1], "healthy");
         const auto incident = fixture(argv[1], "incident");
         const auto recovered = fixture(argv[1], "recovered");
+        const auto project_views = fixture(argv[1], "project-views");
+
+        Snapshot portfolio;
+        check(parse_snapshot(project_views, portfolio) && portfolio.project_count == 2 &&
+                  portfolio.projects[0].details.http.latency_ms == 73 &&
+                  portfolio.projects[0].details.delivery.result == opsglyph::RunResult::passed &&
+                  portfolio.projects[1].details.http.status == 503 &&
+                  !portfolio.projects[1].details.delivery.source.present(),
+              "Per-project observations did not retain their assigned sources");
+        const auto invalid_status = replace(project_views, "\"status\": 503", "\"status\": 99");
+        const auto duplicate_source = replace(project_views, R"("http": {"id": "demo-qr")",
+                                              R"("http": {"id": "demo-everpro")");
+        const auto invalid_age = replace(project_views, "\"fresh_for_s\": 45", "\"fresh_for_s\": 86401");
+        check(!parse_snapshot(invalid_status, portfolio) && !parse_snapshot(duplicate_source, portfolio) &&
+                  !parse_snapshot(invalid_age, portfolio) && portfolio.projects[1].details.http.status == 503,
+              "Malformed details replaced the previous valid snapshot");
 
         Snapshot state;
         check(parse_snapshot(healthy, state), "Healthy fixture was rejected");

@@ -17,6 +17,7 @@ enum class PollEventKind : std::uint8_t {
   not_modified,
   offline,
   clock_invalid,
+  body_rejected,
   response_rejected,
 };
 
@@ -32,6 +33,7 @@ class DevicePoller {
   bool start(const DeviceConfig& config);
   bool takeLatest(PollEvent& event);
   bool active() const { return task_ != nullptr; }
+  std::uint32_t stackHighWaterBytes() const;
 
   DevicePoller(const DevicePoller&) = delete;
   DevicePoller& operator=(const DevicePoller&) = delete;
@@ -40,7 +42,7 @@ class DevicePoller {
  private:
   static void taskEntry(void* context);
   void run();
-  void publish(PollEvent event);
+  void publish(const PollEvent& event);
 
   struct WorkerStorage {
     DeviceConfig config;

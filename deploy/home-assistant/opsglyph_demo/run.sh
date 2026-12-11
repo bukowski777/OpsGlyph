@@ -48,12 +48,31 @@ if [ "$(id -u)" = 0 ]; then
         live)
             temporary=$(mktemp /run/opsglyph-options.XXXXXX)
             trap 'rm -f -- "$temporary"' EXIT
-            jq -ce '{
-                approved_http_addresses: (.approved_http_addresses // []),
-                host: (if .host_metrics == true then
-                    {id: "local", name: "Home Assistant runtime", mount: "/data"}
-                else null end)
-            }' /data/options.json > "$temporary"
+            jq -ce --arg token_file "/config/github-actions.token" '
+                (.github_repository // "") as $repository
+                | (.github_branch // "") as $branch
+                | (.github_workflow // "") as $workflow
+                | {
+                    approved_http_addresses: (.approved_http_addresses // []),
+                    host: (if .host_metrics == true then
+                        {id: "local", name: "Home Assistant runtime", mount: "/data"}
+                    else null end),
+                    github: (if $repository == "" then [] else
+                        ($repository | split("/")) as $parts
+                        | if ($parts | length) != 2 or $parts[0] == "" or $parts[1] == "" then
+                            error("github_repository must be OWNER/REPOSITORY")
+                        else [{
+                            id: "github-actions",
+                            name: ((if $workflow == "" then $parts[1] else $workflow end) | .[:48]),
+                            owner: $parts[0],
+                            repository: $parts[1],
+                            branch: (if $branch == "" then "main" else $branch end),
+                            workflow: (if $workflow == "" then null else $workflow end),
+                            token_file: $token_file
+                        }] end
+                    end)
+                }
+            ' /data/options.json > "$temporary"
             chown 10001:10001 "$temporary"
             export OPSGLYPH_LIVE_CONFIG=/run/opsglyph-options.json
             mv -fT -- "$temporary" "$OPSGLYPH_LIVE_CONFIG"

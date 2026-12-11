@@ -130,17 +130,20 @@ impl Probe {
 
     async fn collect(&mut self, interval: Duration) -> (Check, Duration) {
         let next = match self {
-            Self::Http(probe) => match probe.collect().await {
-                ProbeResult::Healthy { latency_ms } => Check::Observed {
-                    verdict: Verdict::Good,
-                    metrics: json!({"latency_ms": latency_ms}),
-                },
-                ProbeResult::Failed => Check::Observed {
-                    verdict: Verdict::Bad,
-                    metrics: json!({"latency_ms": null}),
-                },
-                ProbeResult::Unknown => Check::Unavailable,
-            },
+            Self::Http(probe) => {
+                let (result, status) = probe.collect_with_status().await;
+                match result {
+                    ProbeResult::Healthy { latency_ms } => Check::Observed {
+                        verdict: Verdict::Good,
+                        metrics: json!({"latency_ms": latency_ms, "http_status": status}),
+                    },
+                    ProbeResult::Failed => Check::Observed {
+                        verdict: Verdict::Bad,
+                        metrics: json!({"latency_ms": null, "http_status": status}),
+                    },
+                    ProbeResult::Unknown => Check::Unavailable,
+                }
+            }
             Self::Host(probe) => {
                 let probe = probe.clone();
                 let sample = tokio::task::spawn_blocking(move || probe.lock().ok()?.sample()).await;
@@ -341,6 +344,14 @@ impl Target {
         }
     }
 
+    fn valid_for(&self, reference: Instant) -> u64 {
+        self.last.as_ref().map_or(0, |last| {
+            Duration::from_secs(self.ttl_s)
+                .saturating_sub(reference.saturating_duration_since(last.validated_at))
+                .as_secs()
+        })
+    }
+
     fn as_json(&self, now: Instant) -> LiveResult<Value> {
         let observed_at = self
             .last
@@ -356,6 +367,9 @@ impl Target {
             metrics["collection_status"] = json!(self.collection);
         }
         if self.kind == "http" {
+            if let Some(fields) = metrics.as_object_mut() {
+                fields.remove("http_status");
+            }
             let last_success_at = self
                 .last_success_at
                 .as_ref()
@@ -372,6 +386,141 @@ impl Target {
     }
 }
 
+fn project_details(
+    targets: &[&Target],
+    assigned: usize,
+    reference: Instant,
+    age_s: u64,
+) -> LiveResult<Value> {
+    let validity = |target: &Target| {
+        let verified = if target.kind == "github" {
+            target.collection == CollectionStatus::Current
+        } else {
+            target.health != Health::Unknown
+        };
+        if verified {
+            target.valid_for(reference)
+        } else {
+            0
+        }
+    };
+    let current = |target: &Target| validity(target) > age_s;
+    let measurement = |target: &Target, field| {
+        target
+            .last
+            .as_ref()
+            .and_then(|last| last.metrics.get(field))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let available = |kind| {
+        targets
+            .iter()
+            .rev()
+            .copied()
+            .filter(|target| target.kind == kind)
+            .max_by_key(|target| match (current(target), target.health) {
+                (true, Health::Critical) => 3,
+                (true, Health::Warning) => 2,
+                (false, _) | (_, Health::Unknown) => 1,
+                (true, Health::Ok) => 0,
+            })
+    };
+    let http = if let Some(target) = available("http") {
+        let last_success = target
+            .last_success_at
+            .map(|time| time.format(&Rfc3339))
+            .transpose()?;
+        json!({
+            "id": target.id, "name": target.name, "health": target.health.label(),
+            "valid_for_s": validity(target), "status": measurement(target, "http_status"),
+            "latency_ms": measurement(target, "latency_ms"), "last_success_at": last_success,
+        })
+    } else {
+        Value::Null
+    };
+    let host = available("host").map(|target| {
+        json!({
+            "id": target.id, "name": target.name, "health": target.health.label(),
+            "valid_for_s": validity(target), "cpu_pct": measurement(target, "cpu_pct"),
+            "ram_pct": measurement(target, "ram_pct"), "disk_pct": measurement(target, "disk_pct"),
+        })
+    });
+    let delivery_target = targets
+        .iter()
+        .rev()
+        .copied()
+        .filter(|target| target.kind == "github")
+        .max_by_key(|target| {
+            let run_time = target
+                .last
+                .as_ref()
+                .and_then(|last| last.metrics["workflow"]["updated_at"].as_str());
+            (current(target), run_time)
+        });
+    let delivery = delivery_target.map(|target| {
+        let value = measurement(target, "workflow");
+        let workflow = value.as_object().map(|_| {
+            json!({
+                "status": value["status"], "conclusion": value["conclusion"],
+                "branch": value["branch"], "updated_at": value["updated_at"],
+            })
+        });
+        json!({
+            "id": target.id, "name": target.name, "valid_for_s": validity(target),
+            "collection_status": target.collection, "workflow": workflow,
+        })
+    });
+    let mut incidents = targets
+        .iter()
+        .copied()
+        .filter_map(|target| target.incident.as_ref().map(|incident| (target, incident)));
+    let open_incidents = incidents.clone().count();
+    let primary = incidents.next().map(|first| {
+        incidents.fold(first, |best, next| {
+            let priority = |(target, incident): (&Target, &Incident)| {
+                (
+                    current(target) && target.health == Health::Critical,
+                    incident.opened_at,
+                )
+            };
+            if priority(next) > priority(best) {
+                next
+            } else {
+                best
+            }
+        })
+    });
+    let incident = if let Some((target, incident)) = primary {
+        let valid_for_s = if target.health == Health::Critical {
+            validity(target)
+        } else {
+            0
+        };
+        json!({
+            "name": target.name, "kind": target.kind, "valid_for_s": valid_for_s,
+            "opened_at": incident.opened_at.format(&Rfc3339)?,
+        })
+    } else {
+        Value::Null
+    };
+    let mut fresh = 0;
+    let mut fresh_for_s = None;
+    for remaining in targets
+        .iter()
+        .map(|target| validity(target))
+        .filter(|&value| value > age_s)
+    {
+        fresh += 1;
+        fresh_for_s = Some(fresh_for_s.map_or(remaining, |earliest: u64| earliest.min(remaining)));
+    }
+    Ok(json!({
+        "fresh": fresh, "fresh_for_s": fresh_for_s.unwrap_or_default(),
+        "missing": assigned - targets.len(), "open_incidents": open_incidents,
+        "http": http, "host": host, "delivery": delivery, "incident": incident,
+    }))
+}
+
 fn project_summary(
     project: &crate::projects::Project,
     targets: &[Target],
@@ -385,13 +534,12 @@ fn project_summary(
     let mut signal_for_s = 0;
     let mut source = None;
     let mut observed_at = None;
+    let mut assigned = Vec::with_capacity(project.sources.len());
     for assignment in &project.sources {
         let target = targets.iter().find(|target| target.id == assignment.id);
+        assigned.extend(target);
         let verified = target.and_then(|target| {
-            let last = target.last.as_ref()?;
-            let remaining = Duration::from_secs(target.ttl_s)
-                .saturating_sub(reference.duration_since(last.validated_at))
-                .as_secs();
+            let remaining = target.valid_for(reference);
             (remaining > age_s && target.health != Health::Unknown)
                 .then_some((target.health, remaining))
         });
@@ -402,6 +550,10 @@ fn project_summary(
                 coverage_for_s =
                     Some(coverage_for_s.map_or(remaining, |earliest: u64| earliest.min(remaining)));
             }
+        }
+        // Optional delivery reports a build or deployment outcome, separate from service health.
+        if !assignment.required && target.is_some_and(|target| target.kind == "github") {
+            continue;
         }
         let rank = match verified.map(|(health, _)| health) {
             Some(Health::Critical) => 3,
@@ -438,6 +590,7 @@ fn project_summary(
         "total": project.sources.len(),
         "source": source,
         "observed_at": observed_at.map(|timestamp| timestamp.format(&Rfc3339)).transpose()?,
+        "details": project_details(&assigned, project.sources.len(), reference, age_s)?,
     }))
 }
 
@@ -1066,6 +1219,120 @@ fn spawn_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn project_details_keep_availability_delivery_and_incidents_with_their_owners() {
+        let now = Instant::now();
+        let wall_time = OffsetDateTime::now_utc();
+        let target = |id: &str, name: &str, kind, ttl_s, verdict, metrics: Value| {
+            let mut target = Target {
+                id: id.into(),
+                name: name.into(),
+                kind,
+                ttl_s,
+                health: Health::Unknown,
+                streak: 0,
+                collection: CollectionStatus::Pending,
+                last: None,
+                last_success_at: None,
+                incident: None,
+                latency: VecDeque::new(),
+            };
+            for _ in 0..2 {
+                target.accept(
+                    Check::Observed {
+                        verdict,
+                        metrics: metrics.clone(),
+                    },
+                    now,
+                    wall_time,
+                );
+            }
+            target
+        };
+        let targets = [
+            target(
+                "everpro",
+                "EverPro HTTPS",
+                "http",
+                30,
+                Verdict::Good,
+                json!({
+                    "latency_ms":73, "http_status":200,
+                }),
+            ),
+            target(
+                "deploy",
+                "deploy-vps.yml",
+                "github",
+                90,
+                Verdict::Warn,
+                json!({
+                    "workflow": {
+                        "status":"completed","conclusion":"failure","branch":"main",
+                        "updated_at":"2026-12-11T09:00:00Z",
+                        "url":"https://github.com/example/project/actions/runs/12"
+                    }
+                }),
+            ),
+            target(
+                "qr",
+                "QRProducer HTTPS",
+                "http",
+                60,
+                Verdict::Bad,
+                json!({
+                    "http_status":503,
+                }),
+            ),
+        ];
+        let everpro = serde_json::from_value(json!({
+            "id":"everpro","name":"EverPro","glyph":"pulse",
+            "sources":[{"id":"everpro","required":true},{"id":"deploy","required":false}],
+        }))
+        .unwrap();
+        let qrproducer = serde_json::from_value(json!({
+            "id":"qr","name":"QRProducer","glyph":"grid",
+            "sources":[{"id":"qr","required":true}],
+        }))
+        .unwrap();
+
+        let first = project_summary(&everpro, &targets, now, 0).unwrap();
+        let second = project_summary(&qrproducer, &targets, now, 0).unwrap();
+        assert_eq!(first["details"]["http"]["id"], "everpro");
+        assert_eq!(first["details"]["http"]["status"], 200);
+        assert_eq!(first["health"], "ok");
+        assert_eq!(first["details"]["fresh"], 2);
+        assert_eq!(first["details"]["fresh_for_s"], 30);
+        assert_eq!(
+            first["details"]["delivery"]["workflow"]["conclusion"],
+            "failure"
+        );
+        assert!(
+            first["details"]["delivery"]["workflow"]
+                .get("url")
+                .is_none()
+        );
+        assert_eq!(first["details"]["open_incidents"], 0);
+        assert_eq!(second["details"]["http"]["status"], 503);
+        assert!(second["details"]["delivery"].is_null());
+        assert_eq!(second["details"]["open_incidents"], 1);
+        assert_eq!(second["details"]["incident"]["name"], "QRProducer HTTPS");
+        assert_eq!(second["details"]["incident"]["valid_for_s"], 60);
+        assert_eq!(
+            project_summary(&everpro, &targets, now, 31).unwrap()["details"]["fresh"],
+            1
+        );
+        assert_eq!(
+            project_summary(&qrproducer, &targets, now, 61).unwrap()["details"]["open_incidents"],
+            1
+        );
+        assert!(
+            targets[0].as_json(now).unwrap()["metrics"]
+                .get("http_status")
+                .is_none()
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn projects_distinguish_optional_coverage_and_current_incidents() {

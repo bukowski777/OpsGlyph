@@ -926,6 +926,10 @@ async fn project_view_preserves_legacy_cache_and_does_not_infer_health() {
     assert_eq!(initial["projects"]["items"][0]["health"], "unknown");
     assert_eq!(initial["projects"]["items"][0]["source"], "source-00");
     assert_eq!(
+        initial["projects"]["items"][0]["details"]["http"]["id"],
+        "source-00"
+    );
+    assert_eq!(
         device
             .clone()
             .oneshot(projected_snapshot(Some(projects_etag.clone()), true))
@@ -963,6 +967,22 @@ async fn project_view_preserves_legacy_cache_and_does_not_infer_health() {
     assert_eq!(updated["projects"]["revision"], 1);
     assert_eq!(updated["projects"]["items"][0]["source"], "source-09");
     assert_eq!(updated["projects"]["items"][1]["health"], "unknown");
+    assert!(
+        updated["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|target| target["id"] != "source-09")
+    );
+    assert_eq!(
+        updated["projects"]["items"][0]["details"]["http"]["id"],
+        "source-09"
+    );
+    assert_eq!(
+        updated["projects"]["items"][1]["details"]["http"]["id"],
+        "source-15"
+    );
+    assert!(updated["projects"]["items"][2]["details"]["http"].is_null());
     assert_eq!(updated["projects"]["items"].as_array().unwrap().len(), 3);
 }
 fn projected_snapshot(etag: Option<axum::http::HeaderValue>, with_projects: bool) -> Request<Body> {
