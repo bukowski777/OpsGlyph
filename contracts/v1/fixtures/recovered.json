@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "generation": "demo-001",
+  "sequence": 3,
+  "generated_at": "2026-12-03T12:01:15Z",
+  "mode": "demo",
+  "summary": {"health": "ok", "fresh": 2, "total": 2, "open_incidents": 0},
+  "targets": [
+    {"id": "web-1", "name": "Web API", "kind": "http", "health": "ok", "freshness": "fresh", "observed_at": "2026-12-03T12:01:12Z", "ttl_s": 45, "metrics": {"latency_ms": 46}, "sparkline": [42, 48, 61, 180, 424, 92, 63, 46]},
+    {"id": "host-1", "name": "Edge node", "kind": "host", "health": "ok", "freshness": "fresh", "observed_at": "2026-12-03T12:01:10Z", "ttl_s": 30, "metrics": {"cpu_pct": 19, "ram_pct": 42, "disk_pct": 64}}
+  ],
+  "incidents": [],
+  "truncated": false
+}

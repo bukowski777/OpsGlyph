@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+export UV_CACHE_DIR="$root/.build/uv"
+export UV_PYTHON_INSTALL_DIR="$root/.build/uv-python"
+export PLATFORMIO_CORE_DIR="$root/.build/platformio"
+export PLATFORMIO_SETTING_ENABLE_TELEMETRY=no
+export PYTHONDONTWRITEBYTECODE=1
+exec uv run --locked --project "$root/firmware" python \
+    "$root/firmware/tools/provision.py" "$@"

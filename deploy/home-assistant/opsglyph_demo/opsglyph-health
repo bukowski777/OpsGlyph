@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+set -- $(cat /run/opsglyph-runtime)
+case "$1" in
+    device) address=$2; ca=/data/opsglyph/tls/current/ca.pem; resolve= ;;
+    loopback) address=localhost; ca=/run/opsglyph/tls/ca.pem; resolve='--resolve localhost:8443:127.0.0.1' ;;
+    *) exit 1 ;;
+esac
+exec curl --noproxy '*' --fail --silent --show-error --max-time 2 \
+    $resolve --cacert "$ca" "https://$address:8443/readyz" --output /dev/null

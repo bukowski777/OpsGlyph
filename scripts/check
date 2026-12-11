@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "$#" -eq 1 ] && [ "$1" = home-assistant ]; then
+    exec "$root/deploy/home-assistant/build.sh" --check
+fi
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != server ]; }; then
+    echo "Usage: $0 [server|home-assistant]" >&2
+    exit 2
+fi
+
+"$root/scripts/rust" fmt --all -- --check
+"$root/scripts/rust" clippy --locked --all-targets --jobs 4 -- -D warnings
+"$root/scripts/rust" test --locked --jobs 4
+"$root/scripts/build" server
+python3 "$root/server/tests/https_smoke.py" "$root/.build/rust-target/release/opsglyph-server"
+
+if [ "${1:-}" = server ]; then
+    exit 0
+fi
+
+"$root/scripts/build" simulator
+ctest --test-dir "$root/.build/simulator" --output-on-failure
+"$root/simulator/tests/network_smoke.sh" "$root/.build/rust-target/release/opsglyph-server" \
+    "$root/.build/simulator/opsglyph-simulator" "$root/.build/simulator/http-client-test" \
+    "$root/scripts/demo-tls" "$root/contracts/v1/fixtures"
+
+if [ -x "$root/firmware/.venv/bin/pio" ]; then
+    "$root/scripts/build" firmware
+else
+    echo "Firmware build skipped. Initialize the toolchain with ./scripts/build firmware."
+fi

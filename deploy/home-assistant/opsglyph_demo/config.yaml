@@ -1,0 +1,31 @@
+name: OpsGlyph
+version: "0.4.0"
+slug: opsglyph_demo
+description: Configure and view the OpsGlyph operations dashboard
+arch:
+  - aarch64
+startup: application
+boot: manual
+init: false
+host_network: true
+ingress: true
+ingress_port: 8099
+panel_title: OpsGlyph
+panel_icon: mdi:view-dashboard-outline
+panel_admin: true
+backup: cold
+environment:
+  OPSGLYPH_HA_HOST_NETWORK: "1"
+options:
+  profile: demo
+  host_metrics: false
+  device_access: false
+  device_address: ""
+  approved_http_addresses: []
+schema:
+  profile: "list(demo|live)"
+  host_metrics: bool
+  device_access: bool
+  device_address: str
+  approved_http_addresses:
+    - str

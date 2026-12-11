@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+
+export CARGO_TARGET_DIR="$root/.build/rust-target"
+if [ -d "$root/.build/rustup/toolchains" ]; then
+    export RUSTUP_HOME="${RUSTUP_HOME:-$root/.build/rustup}"
+    export CARGO_HOME="${CARGO_HOME:-$root/.build/cargo}"
+fi
+
+exec cargo "$@"

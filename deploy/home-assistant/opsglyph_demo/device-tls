@@ -1,0 +1,111 @@
+#!/bin/sh
+set -eu
+umask 077
+
+if [ "$#" -ne 2 ] || [ ! -d "$1" ] || [ -L "$1" ]; then
+    echo "Usage: $0 EXISTING_REAL_DIRECTORY PRIVATE_IPV4" >&2
+    exit 2
+fi
+directory=$1
+address=$2
+chmod 0700 "$directory"
+
+certificate_key_matches() {
+    certificate=$1
+    key=$2
+    certificate_public=$(openssl x509 -pubkey -noout -in "$certificate" 2>/dev/null) || return 1
+    key_public=$(openssl pkey -pubout -in "$key" 2>/dev/null) || return 1
+    [ "$certificate_public" = "$key_public" ]
+}
+
+valid_ca() {
+    candidate=$1
+    [ -s "$candidate/ca.pem" ] && [ -s "$candidate/ca.key" ] \
+        && openssl x509 -checkend 86400 -noout -in "$candidate/ca.pem" >/dev/null 2>&1 \
+        && certificate_key_matches "$candidate/ca.pem" "$candidate/ca.key" \
+        && openssl verify -CAfile "$candidate/ca.pem" "$candidate/ca.pem" >/dev/null 2>&1
+}
+
+valid_pair() {
+    candidate=$1
+    [ -s "$candidate/server.pem" ] && [ -s "$candidate/server.key" ] \
+        && [ "$(cat "$candidate/address" 2>/dev/null || true)" = "$address" ] \
+        && valid_ca "$candidate" \
+        && openssl x509 -checkend 86400 -noout -in "$candidate/server.pem" >/dev/null 2>&1 \
+        && certificate_key_matches "$candidate/server.pem" "$candidate/server.key" \
+        && openssl verify -verify_ip "$address" -purpose sslserver \
+            -CAfile "$candidate/ca.pem" "$candidate/server.pem" >/dev/null 2>&1
+}
+
+current_generation() {
+    target=$(readlink "$directory/current" 2>/dev/null || true)
+    case "$target" in
+        generation-[A-Za-z0-9]*)
+            case "$target" in */*) return 1 ;; esac
+            printf '%s\n' "$target"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+cleanup_generations() {
+    active=$(current_generation || true)
+    for candidate in "$directory"/generation-*; do
+        [ -d "$candidate" ] || continue
+        [ "$(basename "$candidate")" = "$active" ] || rm -rf -- "$candidate"
+    done
+    rm -rf -- "$directory"/.stage.*
+    rm -f -- "$directory"/.current.* "$directory/ca.pem" "$directory/ca.key" \
+        "$directory/ca.srl" "$directory/server.pem" "$directory/server.key" \
+        "$directory/server.csr" "$directory/address"
+}
+
+current=$directory/current
+if valid_pair "$current"; then
+    chmod 0600 "$current/ca.pem" "$current/ca.key" "$current/server.pem" \
+        "$current/server.key" "$current/address"
+    cleanup_generations
+    exit 0
+fi
+
+stage=$(mktemp -d "$directory/.stage.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+if valid_ca "$current"; then
+    cp "$current/ca.pem" "$current/ca.key" "$stage/"
+elif valid_ca "$directory"; then
+    # Migrate a complete pre-0.4.0 flat CA only when its public and private keys match.
+    cp "$directory/ca.pem" "$directory/ca.key" "$stage/"
+else
+    openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+        -days 3650 -subj '/CN=OpsGlyph device CA' \
+        -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+        -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+        -keyout "$stage/ca.key" -out "$stage/ca.pem"
+fi
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+    -subj "/CN=$address" -addext "subjectAltName=IP:$address" \
+    -addext 'basicConstraints=critical,CA:FALSE' \
+    -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=serverAuth' \
+    -keyout "$stage/server.key" -out "$stage/server.csr"
+openssl x509 -req -days 825 -copy_extensions copy \
+    -in "$stage/server.csr" -CA "$stage/ca.pem" -CAkey "$stage/ca.key" \
+    -CAcreateserial -out "$stage/server.pem"
+printf '%s\n' "$address" > "$stage/address"
+rm -f -- "$stage/server.csr" "$stage/ca.srl"
+chmod 0700 "$stage"
+chmod 0600 "$stage/ca.pem" "$stage/ca.key" "$stage/server.pem" \
+    "$stage/server.key" "$stage/address"
+valid_pair "$stage"
+
+suffix=${stage##*.stage.}
+generation=generation-$suffix
+generation_path=$directory/$generation
+sync -f "$stage"
+mv "$stage" "$generation_path"
+sync -f "$directory"
+ln -s "$generation" "$directory/.current.$$"
+mv -fT "$directory/.current.$$" "$current"
+sync -f "$directory"
+trap - EXIT
+cleanup_generations
+sync -f "$directory"

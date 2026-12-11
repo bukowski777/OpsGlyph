@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpsGlyph device snapshot v1",
+  "type": "object",
+  "required": ["schema_version", "generation", "sequence", "generated_at", "mode", "summary", "targets", "incidents", "truncated"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "generation": {"$ref": "#/$defs/id"},
+    "sequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "generated_at": {"$ref": "#/$defs/utc"},
+    "mode": {"enum": ["demo", "live"]},
+    "layout": {
+      "description": "Optional Home blocks in the operator's chosen order. Clients use the default four blocks when this field is absent.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": {"enum": ["health", "sources", "latency", "incidents", "delivery"]}
+    },
+    "projects": {
+      "description": "Optional project view requested with X-OpsGlyph-View: projects.",
+      "type": "object",
+      "required": ["revision", "observation", "items"],
+      "properties": {
+        "revision": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "observation": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "items": {
+          "type": "array", "minItems": 1, "maxItems": 3,
+          "items": {"$ref": "#/$defs/project"}
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["health", "fresh", "total", "open_incidents"],
+      "properties": {
+        "health": {"$ref": "#/$defs/health"},
+        "fresh": {"type": "integer", "minimum": 0, "maximum": 32},
+        "total": {"type": "integer", "minimum": 0, "maximum": 32},
+        "open_incidents": {"type": "integer", "minimum": 0, "maximum": 65535}
+      }
+    },
+    "targets": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/target"}},
+    "incidents": {"type": "array", "maxItems": 5, "items": {"$ref": "#/$defs/incident"}},
+    "truncated": {"type": "boolean"}
+  },
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$"},
+    "utc": {"type": "string", "format": "date-time", "pattern": "Z$"},
+    "health": {"enum": ["ok", "warning", "critical", "unknown", "disabled"]},
+    "latency": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "percent": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+    "project": {
+      "type": "object",
+      "required": ["id", "name", "glyph", "health", "required", "verified_required", "valid_for_s", "coverage_for_s", "total", "source", "observed_at"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 48},
+        "glyph": {"enum": ["pulse", "grid", "focus"]},
+        "health": {"$ref": "#/$defs/health"},
+        "required": {"type": "integer", "minimum": 0, "maximum": 32},
+        "verified_required": {"type": "integer", "minimum": 0, "maximum": 32},
+        "valid_for_s": {"type": "integer", "minimum": 0, "maximum": 86400},
+        "coverage_for_s": {"type": "integer", "minimum": 0, "maximum": 86400},
+        "total": {"type": "integer", "minimum": 0, "maximum": 32},
+        "source": {"type": ["string", "null"], "minLength": 1, "maxLength": 64},
+        "observed_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]}
+      }
+    },
+    "target": {
+      "type": "object",
+      "required": ["id", "name", "kind", "health", "freshness", "observed_at", "ttl_s", "metrics"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 48},
+        "kind": {"enum": ["http", "host", "github"]},
+        "health": {"$ref": "#/$defs/health"},
+        "freshness": {"enum": ["fresh", "stale", "unavailable"]},
+        "observed_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]},
+        "ttl_s": {"type": "integer", "minimum": 1, "maximum": 86400},
+        "metrics": {
+          "type": "object",
+          "properties": {
+            "latency_ms": {"anyOf": [{"$ref": "#/$defs/latency"}, {"type": "null"}]},
+            "last_success_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]},
+            "cpu_pct": {"$ref": "#/$defs/percent"},
+            "ram_pct": {"$ref": "#/$defs/percent"},
+            "disk_pct": {"$ref": "#/$defs/percent"},
+            "uptime_s": {"type": "integer", "minimum": 0},
+            "collection_status": {"enum": ["pending", "current", "unavailable", "rate_limited"]},
+            "workflow": {
+              "type": "object",
+              "required": ["status", "conclusion", "duration_s", "updated_at", "branch"],
+              "properties": {
+                "status": {"type": "string", "maxLength": 40},
+                "conclusion": {"type": ["string", "null"], "maxLength": 40},
+                "duration_s": {"type": ["integer", "null"], "minimum": 0},
+                "updated_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]},
+                "branch": {"type": "string", "maxLength": 255},
+                "url": {
+                  "type": ["string", "null"],
+                  "maxLength": 270,
+                  "pattern": "^https://github[.]com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/actions/runs/[1-9][0-9]*$"
+                }
+              }
+            }
+          }
+        },
+        "sparkline": {"type": "array", "maxItems": 24, "items": {"type": "number", "minimum": 0}}
+      },
+      "if": {"properties": {"kind": {"const": "http"}}},
+      "then": {"properties": {"sparkline": {"items": {"$ref": "#/$defs/latency"}}}}
+    },
+    "incident": {
+      "type": "object",
+      "required": ["id", "target_id", "severity", "title", "opened_at"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "target_id": {"$ref": "#/$defs/id"},
+        "severity": {"enum": ["warning", "critical"]},
+        "title": {"type": "string", "minLength": 1, "maxLength": 80},
+        "opened_at": {"$ref": "#/$defs/utc"}
+      }
+    }
+  }
+}

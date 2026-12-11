@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#080f19">
+    <meta name="opsglyph-intent" content="{{csrf}}">
+    <title>OpsGlyph console</title>
+    <link rel="stylesheet" href="./dashboard.css">
+    <script src="./locale.js" defer></script>
+    <script src="./dashboard.js" defer></script>
+    <script src="./devices.js" defer></script>
+    <script src="./projects.js" defer></script>
+    <script src="./sources.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#workspace">Skip to dashboard</a>
+
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="OpsGlyph dashboard">
+        <img class="brand-logo" src="./logo.png" width="40" height="40" alt="">
+        <span>
+          <strong>OpsGlyph</strong>
+          <small>Give your digital world a pulse.</small>
+        </span>
+      </a>
+
+      <nav class="view-switcher" aria-label="Console views">
+        <a class="view-link" data-view-link="dashboard" href="#">Dashboard</a>
+        <a class="view-link" data-view-link="configure" href="#configure">Configure dashboard</a>
+        <a class="view-link" data-view-link="projects" href="#projects">Projects</a>
+        <a class="view-link" data-view-link="sources" href="#sources">Sources</a>
+        <a class="view-link" data-view-link="devices" href="#devices">Devices</a>
+      </nav>
+
+      <div class="locale-switch" role="group" aria-label="Language">
+        <button type="button" data-locale="en" aria-pressed="true">EN</button>
+        <span aria-hidden="true">/</span>
+        <button type="button" data-locale="fr" aria-pressed="false">FR</button>
+      </div>
+
+      <div class="connection-state" id="connection-state" role="status" aria-live="polite">
+        <span class="signal" aria-hidden="true"></span>
+        <span>Connecting</span>
+      </div>
+    </header>
+
+    <main id="workspace" class="workspace" tabindex="-1">
+      <section class="view dashboard-view" id="dashboard-view" aria-labelledby="dashboard-heading">
+        <div class="view-heading dashboard-heading">
+          <div>
+            <p class="context-line"><span class="demo-tag" data-snapshot-mode>DEMO</span> <span id="snapshot-profile">Synthetic operations replay</span></p>
+            <h1 id="dashboard-heading">Operations dashboard</h1>
+          </div>
+          <div class="reading-meta">
+            <span>Last reading</span>
+            <strong id="reading-time">Waiting for data</strong>
+          </div>
+        </div>
+
+        <div id="saved-dashboard" class="dashboard-grid" aria-live="polite"></div>
+        <div id="dashboard-empty" class="empty-state" hidden>
+          <strong>No blocks selected</strong>
+          <p>Open Configure dashboard to choose what this view shows.</p>
+          <a href="#configure">Configure dashboard</a>
+        </div>
+      </section>
+
+      <section class="view configure-view" id="configure-view" aria-labelledby="configure-heading" hidden>
+        <div class="view-heading configure-heading">
+          <div>
+            <h1 id="configure-heading">Configure dashboard</h1>
+            <p class="heading-copy">Choose the blocks to show and their order.</p>
+          </div>
+          <div class="edit-state" id="edit-state" role="status" aria-live="polite">Loading layout</div>
+        </div>
+
+        <div class="configure-shell">
+          <section class="block-editor" aria-labelledby="blocks-heading">
+            <div class="section-heading">
+              <div>
+                <h2 id="blocks-heading">Dashboard blocks</h2>
+                <p>Use the checkboxes to show blocks. Use the arrow buttons to set reading order.</p>
+              </div>
+              <span id="selection-count">0 selected</span>
+            </div>
+
+            <div class="block-list" id="block-list"></div>
+
+            <div class="editor-feedback">
+              <p id="save-feedback" role="status" aria-live="polite"></p>
+              <button class="text-button" id="reload-layout" type="button" hidden>Reload saved layout</button>
+            </div>
+
+            <div class="editor-actions">
+              <button class="secondary-button" id="discard-layout" type="button">Discard changes</button>
+              <button class="primary-button" id="save-layout" type="button">Save changes</button>
+            </div>
+          </section>
+
+          <aside class="preview-panel" aria-labelledby="preview-heading">
+            <div class="preview-heading">
+              <div>
+                <h2 id="preview-heading">480 × 320 layout preview</h2>
+              </div>
+              <span>Web preview</span>
+            </div>
+            <div class="device-frame">
+              <div class="device-screen">
+                <div class="preview-bar">
+                  <span>OpsGlyph</span>
+                  <span class="preview-demo" data-snapshot-mode>DEMO</span>
+                </div>
+                <div id="layout-preview" class="dashboard-grid preview-grid" aria-label="Dashboard layout preview"></div>
+                <div id="preview-empty" class="preview-empty" hidden>Select at least one block</div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+      <section class="view projects-view" id="projects-view" aria-labelledby="projects-heading" hidden>
+        <div class="view-heading configure-heading">
+          <div>
+            <p class="context-line"><span class="demo-tag">LOCAL</span> Project map</p>
+            <h1 id="projects-heading">Projects</h1>
+            <p class="heading-copy">Name one to three stable projects, choose a distinct Glyph, and decide which observations are required.</p>
+          </div>
+          <div class="edit-state" id="project-count">Loading projects</div>
+        </div>
+        <p class="mode-notice" id="project-feedback" role="status" aria-live="polite">Loading project configuration…</p>
+        <div class="projects-shell">
+          <section class="block-editor" aria-labelledby="project-list-heading">
+            <div class="section-heading">
+              <div><h2 id="project-list-heading">Project identity</h2><p>Project Glyphs stay separate from health and severity.</p></div>
+              <button class="secondary-button" id="add-project" type="button">Add project</button>
+            </div>
+            <div class="project-list" id="project-list"></div>
+          </section>
+          <section class="block-editor" aria-labelledby="project-sources-heading">
+            <div class="section-heading">
+              <div><h2 id="project-sources-heading">Source assignments</h2><p>A source belongs to at most one project. Required sources define complete coverage.</p></div>
+            </div>
+            <div class="project-source-list" id="project-source-list"></div>
+          </section>
+        </div>
+        <div class="editor-actions project-actions">
+          <button class="secondary-button" id="discard-projects" type="button">Discard changes</button>
+          <button class="primary-button" id="save-projects" type="button">Save projects</button>
+        </div>
+      </section>
+      <section class="view sources-view" id="sources-view" aria-labelledby="sources-heading" hidden>
+        <div class="view-heading configure-heading">
+          <div>
+            <p class="context-line"><span class="demo-tag" id="sources-mode">LOADING</span> HTTP checks</p>
+            <h1 id="sources-heading">HTTP sources</h1>
+            <p class="heading-copy">Monitor operator-approved destinations. Credentials are configured outside this page and are never accepted here.</p>
+          </div>
+          <div class="edit-state" id="source-count">Loading sources</div>
+        </div>
+        <p class="mode-notice" id="sources-notice" role="status" aria-live="polite">Loading source configuration…</p>
+        <div class="sources-shell">
+          <form class="block-editor source-form" id="source-form">
+            <h2 id="source-form-heading">Add HTTP source</h2>
+            <div class="source-fields">
+              <label>Source ID<input id="source-id" name="id" type="text" maxlength="64" pattern="[-A-Za-z0-9._]+" autocomplete="off" required></label>
+              <label>Display name<input id="source-name" name="name" type="text" maxlength="48" autocomplete="off" required></label>
+              <label class="wide-field">URL<input id="source-url" name="url" type="url" maxlength="512" autocomplete="off" spellcheck="false" required></label>
+              <label>Approved address<select id="source-address" name="approved_address" required></select></label>
+              <label>Expected status<input id="source-status" name="expected_status" type="number" min="200" max="399" value="200" required></label>
+              <label>Interval (seconds)<input id="source-interval" name="interval_s" type="number" min="1" max="300" value="15" required></label>
+              <label>Timeout (seconds)<input id="source-timeout" name="timeout_s" type="number" min="1" max="30" value="3" required></label>
+            </div>
+            <p id="source-feedback" role="status" aria-live="polite"></p>
+            <div class="editor-actions">
+              <button class="secondary-button" id="cancel-source" type="button" hidden>Cancel edit</button>
+              <button class="primary-button" id="save-source" type="submit">Add source</button>
+            </div>
+          </form>
+          <section class="block-editor source-list-panel" aria-labelledby="source-list-heading">
+            <div class="section-heading"><h2 id="source-list-heading">Configured checks</h2></div>
+            <ul class="source-admin-list" id="source-admin-list"></ul>
+          </section>
+        </div>
+      </section>
+      <section class="view devices-view" id="devices-view" aria-labelledby="devices-heading" hidden>
+        <div class="view-heading"><h1 id="devices-heading">Paired devices</h1></div>
+        <form class="block-editor pairing-form" id="pair-device">
+          <label for="device-name">Device name</label>
+          <input id="device-name" type="text" name="name" maxlength="48" required autocomplete="off">
+          <button type="submit" class="primary-button">Pair device</button>
+        </form>
+        <p id="device-feedback" role="status" aria-live="polite"></p>
+        <section class="block-editor pairing-credentials" id="pairing-credentials" aria-labelledby="token-heading" hidden>
+          <h2 id="token-heading">Provisioning details</h2>
+          <p>Save the device ID and token for USB provisioning. The token is shown once.</p>
+          <label for="paired-device-id">Device ID</label>
+          <input id="paired-device-id" type="text" readonly autocomplete="off">
+          <label for="paired-device-token">Device token</label>
+          <input id="paired-device-token" type="text" readonly autocomplete="off" spellcheck="false">
+          <button id="dismiss-token" type="button" class="secondary-button">Hide token</button>
+        </section>
+        <ul class="block-editor device-list" id="paired-devices"></ul>
+      </section>
+    </main>
+
+    <template id="block-control-template">
+      <article class="block-control">
+        <label class="block-choice">
+          <input type="checkbox">
+          <span class="custom-check" aria-hidden="true"></span>
+          <span class="block-copy">
+            <strong></strong>
+            <small></small>
+          </span>
+        </label>
+        <span class="order-number" aria-hidden="true"></span>
+        <div class="order-actions">
+          <button type="button" class="move-button move-up"><span aria-hidden="true">↑</span></button>
+          <button type="button" class="move-button move-down"><span aria-hidden="true">↓</span></button>
+        </div>
+      </article>
+    </template>
+
+  </body>
+</html>

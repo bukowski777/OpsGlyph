@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+case "${1:-}" in
+    server)
+        "$root/scripts/rust" build --locked --release --jobs 4 --bin opsglyph-server
+        ;;
+    home-assistant)
+        "$root/deploy/home-assistant/build.sh"
+        ;;
+    simulator)
+        cmake -S "$root/simulator" -B "$root/.build/simulator" -DCMAKE_BUILD_TYPE=Release
+        cmake --build "$root/.build/simulator" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+        ;;
+    firmware)
+        export UV_CACHE_DIR="$root/.build/uv"
+        export UV_PYTHON_INSTALL_DIR="$root/.build/uv-python"
+        export PLATFORMIO_CORE_DIR="$root/.build/platformio"
+        export PLATFORMIO_SETTING_ENABLE_TELEMETRY=no
+        uv run --locked --project "$root/firmware" pio run --project-dir "$root/firmware" \
+            --environment esp32dev --jobs 4
+        ;;
+    *)
+        echo "Usage: $0 server|simulator|firmware|home-assistant" >&2
+        exit 2
+        ;;
+esac

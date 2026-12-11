@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+umask 077
+
+if [ "$#" -ne 1 ] || [ ! -d "$1" ] || [ -n "$(ls -A -- "$1")" ]; then
+    echo "Usage: $0 EXISTING_EMPTY_DIRECTORY" >&2
+    exit 2
+fi
+directory=$1
+trap 'rm -f -- "$directory/ca.key" "$directory/ca.srl" "$directory/server.csr"' EXIT
+
+openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+    -days 7 -subj '/CN=OpsGlyph DEMO CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -keyout "$directory/ca.key" -out "$directory/ca.pem"
+
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+    -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' \
+    -addext 'basicConstraints=critical,CA:FALSE' \
+    -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=serverAuth' \
+    -keyout "$directory/server.key" -out "$directory/server.csr"
+
+openssl x509 -req -days 7 -copy_extensions copy \
+    -in "$directory/server.csr" -CA "$directory/ca.pem" -CAkey "$directory/ca.key" \
+    -CAcreateserial -out "$directory/server.pem"

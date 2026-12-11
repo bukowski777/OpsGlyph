@@ -1,0 +1,14 @@
+FROM docker.io/library/rust:1.100.1-alpine3.24@sha256:6744499a0202f09dc9373fc2c69126aef33d6bd331988ff11acb7011d91b8198 AS build
+
+RUN apk add --no-cache gcc musl-dev
+WORKDIR /workspace
+COPY . .
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/workspace/target,id=opsglyph-musl-arm64 \
+    cargo build --locked --release --jobs 4 --target aarch64-unknown-linux-musl --bin opsglyph-server \
+    && cp target/aarch64-unknown-linux-musl/release/opsglyph-server /opsglyph-server \
+    && strip /opsglyph-server
+
+FROM scratch AS artifact
+COPY --from=build /opsglyph-server /opsglyph-server

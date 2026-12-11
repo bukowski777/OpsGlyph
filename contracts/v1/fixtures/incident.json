@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "generation": "demo-001",
+  "sequence": 2,
+  "generated_at": "2026-12-03T12:00:45Z",
+  "mode": "demo",
+  "summary": {"health": "critical", "fresh": 2, "total": 2, "open_incidents": 1},
+  "targets": [
+    {"id": "web-1", "name": "Web API", "kind": "http", "health": "critical", "freshness": "fresh", "observed_at": "2026-12-03T12:00:42Z", "ttl_s": 45, "metrics": {"latency_ms": null}, "sparkline": [36, 44, 38, 42, 48, 61, 180, 424]},
+    {"id": "host-1", "name": "Edge node", "kind": "host", "health": "ok", "freshness": "fresh", "observed_at": "2026-12-03T12:00:40Z", "ttl_s": 30, "metrics": {"cpu_pct": 21, "ram_pct": 42, "disk_pct": 64}}
+  ],
+  "incidents": [
+    {"id": "incident-1", "target_id": "web-1", "severity": "critical", "title": "Web API timed out", "opened_at": "2026-12-03T12:00:42Z"}
+  ],
+  "truncated": false
+}

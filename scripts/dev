@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "${1:-}" = live ]; then
+    if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+        echo "Usage: $0 live SOURCES_JSON [DASHBOARD_PORT]" >&2
+        exit 2
+    fi
+    export OPSGLYPH_LIVE_CONFIG="$2"
+    set -- dashboard "${3:-8099}"
+else
+    unset OPSGLYPH_LIVE_CONFIG
+fi
+case "${1:-}" in
+    demo|dashboard)
+        if [ "$#" -gt 2 ]; then
+            echo "Usage: $0 $1 [PORT]" >&2
+            exit 2
+        fi
+        "$root/scripts/build" server
+        tls_dir=$(mktemp -d "$root/.build/demo-tls.XXXXXX")
+        "$root/scripts/demo-tls" "$tls_dir"
+        printf 'DEMO CA: %s\n' "$tls_dir/ca.pem"
+        if [ "$1" = dashboard ]; then
+            umask 077
+            set -- 127.0.0.1:0 "$tls_dir/server.pem" "$tls_dir/server.key" \
+                loopback "127.0.0.1:${2:-8099}" "$root/.build/dashboard.sqlite3"
+        else
+            set -- "127.0.0.1:${2:-8443}" "$tls_dir/server.pem" "$tls_dir/server.key"
+        fi
+        exec "$root/.build/rust-target/release/opsglyph-server" "$@"
+        ;;
+    simulator)
+        shift
+        "$root/scripts/build" simulator
+        if [ "${1:-}" = --capture ]; then
+            export SDL_VIDEODRIVER=dummy
+        fi
+        exec "$root/.build/simulator/opsglyph-simulator" "$root/contracts/v1/fixtures" "$@"
+        ;;
+    *)
+        echo "Usage: $0 demo [PORT] | dashboard [PORT] | live SOURCES_JSON [PORT] | simulator [--capture OUTPUT_DIR]" >&2
+        exit 2
+        ;;
+esac

@@ -1,0 +1,1258 @@
+use crate::collector::github::{GitHubProbe, GitHubResult};
+use crate::collector::host::HostProbe;
+use crate::collector::{DEFAULT_HTTP_TIMEOUT_S, HttpProbe, ProbeResult};
+use crate::{Snapshot, history};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashSet, VecDeque};
+use std::error::Error;
+use std::fs::File;
+use std::io::Read;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep};
+use uuid::Uuid;
+
+type LiveResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+const MAX_CONFIG_BYTES: u64 = 32 * 1024;
+const HISTORY_LIMIT: usize = 24;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    #[serde(default)]
+    approved_http_addresses: Vec<SocketAddr>,
+    #[serde(default)]
+    http: Vec<HttpSource>,
+    host: Option<HostSource>,
+    #[serde(default)]
+    github: Vec<GitHubSource>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HttpSource {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) url: String,
+    pub(super) approved_address: SocketAddr,
+    #[serde(default = "default_status")]
+    pub(super) expected_status: u16,
+    #[serde(default = "default_interval")]
+    pub(super) interval_s: u64,
+    #[serde(default = "default_timeout")]
+    pub(super) timeout_s: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostSource {
+    id: String,
+    name: String,
+    mount: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitHubSource {
+    id: String,
+    name: String,
+    owner: String,
+    repository: String,
+    branch: String,
+    workflow: Option<String>,
+    token_file: PathBuf,
+}
+
+const fn default_status() -> u16 {
+    200
+}
+const fn default_interval() -> u64 {
+    15
+}
+const fn default_timeout() -> u64 {
+    DEFAULT_HTTP_TIMEOUT_S
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Health {
+    Ok,
+    Warning,
+    Critical,
+    Unknown,
+}
+
+impl Health {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warning => "warning",
+            Self::Critical => "critical",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Verdict {
+    Good,
+    Bad,
+    Warn,
+    Unknown,
+}
+
+enum Check {
+    Observed { verdict: Verdict, metrics: Value },
+    Unavailable,
+    RateLimited,
+    Unchanged,
+}
+
+enum Probe {
+    Http(HttpProbe),
+    Host(Arc<Mutex<HostProbe>>),
+    GitHub(GitHubProbe),
+}
+
+impl Probe {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Http(_) => "http",
+            Self::Host(_) => "host",
+            Self::GitHub(_) => "github",
+        }
+    }
+
+    async fn collect(&mut self, interval: Duration) -> (Check, Duration) {
+        let next = match self {
+            Self::Http(probe) => match probe.collect().await {
+                ProbeResult::Healthy { latency_ms } => Check::Observed {
+                    verdict: Verdict::Good,
+                    metrics: json!({"latency_ms": latency_ms}),
+                },
+                ProbeResult::Failed => Check::Observed {
+                    verdict: Verdict::Bad,
+                    metrics: json!({"latency_ms": null}),
+                },
+                ProbeResult::Unknown => Check::Unavailable,
+            },
+            Self::Host(probe) => {
+                let probe = probe.clone();
+                let sample = tokio::task::spawn_blocking(move || probe.lock().ok()?.sample()).await;
+                match sample {
+                    Ok(Some(sample)) => {
+                        let verdict = match sample.disk_pct {
+                            Some(value) if value >= 90.0 => Verdict::Bad,
+                            Some(value) if value >= 80.0 => Verdict::Warn,
+                            Some(_) => Verdict::Good,
+                            None => Verdict::Unknown,
+                        };
+                        Check::Observed {
+                            verdict,
+                            metrics: json!({
+                                "cpu_pct": sample.cpu_pct, "ram_pct": sample.ram_pct,
+                                "disk_pct": sample.disk_pct, "uptime_s": sample.uptime_s,
+                            }),
+                        }
+                    }
+                    _ => Check::Unavailable,
+                }
+            }
+            Self::GitHub(probe) => match probe.poll().await {
+                GitHubResult::Updated(run) => {
+                    let verdict = match (run.status.as_str(), run.conclusion.as_deref()) {
+                        ("completed", Some("success")) => Verdict::Good,
+                        ("completed", Some("failure" | "timed_out")) => Verdict::Warn,
+                        _ => Verdict::Unknown,
+                    };
+                    Check::Observed {
+                        verdict,
+                        metrics: json!({"workflow": {
+                            "status": run.status, "conclusion": run.conclusion,
+                            "duration_s": run.duration_s, "updated_at": run.updated_at.format(&Rfc3339).ok(),
+                            "branch": run.branch, "url": run.id.map(|id| probe.run_url(id)),
+                        }}),
+                    }
+                }
+                GitHubResult::NoRuns => Check::Observed {
+                    verdict: Verdict::Unknown,
+                    metrics: json!({}),
+                },
+                GitHubResult::Unchanged => Check::Unchanged,
+                GitHubResult::RateLimited { retry_after } => {
+                    return (
+                        Check::RateLimited,
+                        interval.max(retry_after.unwrap_or_default()),
+                    );
+                }
+                GitHubResult::Unavailable { retry_after } => {
+                    return (
+                        Check::Unavailable,
+                        interval.max(retry_after.unwrap_or_default()),
+                    );
+                }
+            },
+        };
+        (next, interval)
+    }
+}
+
+#[derive(Clone)]
+struct Observation {
+    wall_time: OffsetDateTime,
+    validated_at: Instant,
+    health: Health,
+    metrics: Value,
+}
+
+#[derive(Clone)]
+struct Incident {
+    id: Uuid,
+    opened_at: OffsetDateTime,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CollectionStatus {
+    Pending,
+    Current,
+    Unavailable,
+    RateLimited,
+}
+
+#[derive(Clone)]
+struct Target {
+    id: String,
+    name: String,
+    kind: &'static str,
+    ttl_s: u64,
+    health: Health,
+    streak: i8,
+    collection: CollectionStatus,
+    last: Option<Observation>,
+    last_success_at: Option<OffsetDateTime>,
+    incident: Option<Incident>,
+    latency: VecDeque<u16>,
+}
+
+impl Target {
+    fn accept(&mut self, result: Check, instant: Instant, wall_time: OffsetDateTime) {
+        let (verdict, metrics) = match result {
+            Check::Observed { verdict, metrics } => {
+                self.collection = CollectionStatus::Current;
+                (verdict, metrics)
+            }
+            Check::Unchanged => {
+                if let Some(last) = &mut self.last {
+                    last.validated_at = instant;
+                    self.health = last.health;
+                    self.collection = CollectionStatus::Current;
+                }
+                return;
+            }
+            Check::Unavailable | Check::RateLimited => {
+                self.collection = if matches!(result, Check::RateLimited) {
+                    CollectionStatus::RateLimited
+                } else {
+                    CollectionStatus::Unavailable
+                };
+                self.streak = 0;
+                self.health = Health::Unknown;
+                return;
+            }
+        };
+        let verdict = if self.incident.is_some()
+            && self.kind == "host"
+            && metrics["disk_pct"]
+                .as_f64()
+                .is_some_and(|percent| percent >= 85.0)
+        {
+            Verdict::Bad
+        } else {
+            verdict
+        };
+        if self.kind == "http" && matches!(verdict, Verdict::Good) {
+            self.last_success_at = Some(wall_time);
+        }
+        match verdict {
+            Verdict::Good | Verdict::Warn => {
+                self.streak = (self.streak.max(0) + 1).min(2);
+                if self.streak == 2 {
+                    self.incident = None;
+                }
+                self.health = if self.incident.is_some() {
+                    Health::Critical
+                } else if matches!(verdict, Verdict::Good) {
+                    Health::Ok
+                } else {
+                    Health::Warning
+                };
+                if let Some(latency_ms) = metrics["latency_ms"]
+                    .as_u64()
+                    .and_then(|value| u16::try_from(value).ok())
+                {
+                    if self.latency.len() == HISTORY_LIMIT {
+                        self.latency.pop_front();
+                    }
+                    self.latency.push_back(latency_ms);
+                }
+            }
+            Verdict::Bad => {
+                self.streak = (self.streak.min(0) - 1).max(-2);
+                if self.streak == -2 && self.incident.is_none() {
+                    self.incident = Some(Incident {
+                        id: Uuid::new_v4(),
+                        opened_at: wall_time,
+                    });
+                }
+                self.health = if self.incident.is_some() {
+                    Health::Critical
+                } else {
+                    Health::Warning
+                };
+            }
+            Verdict::Unknown => {
+                self.streak = 0;
+                self.health = Health::Unknown;
+            }
+        }
+        self.last = Some(Observation {
+            wall_time,
+            validated_at: instant,
+            health: self.health,
+            metrics,
+        });
+    }
+
+    fn freshness(&self, now: Instant) -> &'static str {
+        match &self.last {
+            None => "unavailable",
+            Some(last)
+                if now.duration_since(last.validated_at) >= Duration::from_secs(self.ttl_s) =>
+            {
+                "stale"
+            }
+            Some(_) => "fresh",
+        }
+    }
+
+    fn as_json(&self, now: Instant) -> LiveResult<Value> {
+        let observed_at = self
+            .last
+            .as_ref()
+            .map(|last| last.wall_time.format(&Rfc3339))
+            .transpose()?;
+        let mut metrics = self
+            .last
+            .as_ref()
+            .map(|last| last.metrics.clone())
+            .unwrap_or_else(|| json!({}));
+        if self.kind == "github" {
+            metrics["collection_status"] = json!(self.collection);
+        }
+        if self.kind == "http" {
+            let last_success_at = self
+                .last_success_at
+                .as_ref()
+                .map(|timestamp| timestamp.format(&Rfc3339))
+                .transpose()?;
+            metrics["last_success_at"] = json!(last_success_at);
+        }
+        Ok(json!({
+            "id": self.id, "name": self.name, "kind": self.kind, "health": self.health.label(),
+            "freshness": self.freshness(now), "ttl_s": self.ttl_s, "observed_at": observed_at,
+            "metrics": metrics,
+            "sparkline": self.latency,
+        }))
+    }
+}
+
+fn project_summary(
+    project: &crate::projects::Project,
+    targets: &[Target],
+    reference: Instant,
+    age_s: u64,
+) -> LiveResult<Value> {
+    let mut required = 0;
+    let mut verified_required = 0;
+    let mut coverage_for_s = None;
+    let mut priority = 0;
+    let mut signal_for_s = 0;
+    let mut source = None;
+    let mut observed_at = None;
+    for assignment in &project.sources {
+        let target = targets.iter().find(|target| target.id == assignment.id);
+        let verified = target.and_then(|target| {
+            let last = target.last.as_ref()?;
+            let remaining = Duration::from_secs(target.ttl_s)
+                .saturating_sub(reference.duration_since(last.validated_at))
+                .as_secs();
+            (remaining > age_s && target.health != Health::Unknown)
+                .then_some((target.health, remaining))
+        });
+        if assignment.required {
+            required += 1;
+            if let Some((_, remaining)) = verified {
+                verified_required += 1;
+                coverage_for_s =
+                    Some(coverage_for_s.map_or(remaining, |earliest: u64| earliest.min(remaining)));
+            }
+        }
+        let rank = match verified.map(|(health, _)| health) {
+            Some(Health::Critical) => 3,
+            Some(Health::Warning) => 2,
+            None if assignment.required => 1,
+            _ => 0,
+        };
+        let duration = verified.map_or(0, |(_, remaining)| remaining);
+        if rank > priority || (rank >= 2 && rank == priority && duration > signal_for_s) {
+            priority = rank;
+            signal_for_s = duration;
+            source = Some(target.map_or(assignment.id.as_str(), |target| target.name.as_str()));
+            observed_at = target
+                .and_then(|target| target.last.as_ref())
+                .map(|last| last.wall_time);
+        }
+    }
+    let coverage_for_s = coverage_for_s.unwrap_or_default();
+    let (health, valid_for_s) = match priority {
+        3 => (Health::Critical, signal_for_s),
+        2 => (Health::Warning, signal_for_s),
+        _ if required > 0 && verified_required == required => (Health::Ok, coverage_for_s),
+        _ => (Health::Unknown, 0),
+    };
+    Ok(json!({
+        "id": project.id,
+        "name": project.name,
+        "glyph": project.glyph,
+        "health": health.label(),
+        "required": required,
+        "verified_required": verified_required,
+        "valid_for_s": valid_for_s,
+        "coverage_for_s": coverage_for_s,
+        "total": project.sources.len(),
+        "source": source,
+        "observed_at": observed_at.map(|timestamp| timestamp.format(&Rfc3339)).transpose()?,
+    }))
+}
+
+fn encode(targets: &[Target], generation: &str, sequence: u64) -> LiveResult<Snapshot> {
+    let instant = Instant::now();
+    let mut health = Health::Ok;
+    let mut fresh = 0;
+    let mut incident_count = 0;
+    for target in targets {
+        let current = if target.freshness(instant) == "fresh" {
+            fresh += 1;
+            target.health
+        } else {
+            Health::Unknown
+        };
+        health = match (health, current) {
+            (Health::Critical, _) | (_, Health::Critical) => Health::Critical,
+            (Health::Warning, _) | (_, Health::Warning) => Health::Warning,
+            (Health::Unknown, _) | (_, Health::Unknown) => Health::Unknown,
+            _ => Health::Ok,
+        };
+        incident_count += usize::from(target.incident.is_some());
+    }
+    let incidents = targets
+        .iter()
+        .filter_map(|target| target.incident.as_ref().map(|incident| (target, incident)))
+        .take(5)
+        .map(|(target, incident)| {
+            Ok(json!({
+                "id": incident.id.simple().to_string(), "target_id": target.id,
+            "severity": "critical", "title": if target.kind == "host" {
+                format!("{} disk usage high", target.name)
+            } else {
+                format!("{} HTTP check failed", target.name)
+            },
+                "opened_at": incident.opened_at.format(&Rfc3339)?,
+            }))
+        })
+        .collect::<LiveResult<Vec<_>>>()?;
+    let visible_targets = targets
+        .iter()
+        .filter(|target| target.incident.is_some())
+        .chain(targets.iter().filter(|target| target.incident.is_none()))
+        .take(8)
+        .map(|target| target.as_json(instant))
+        .collect::<LiveResult<Vec<_>>>()?;
+    let health = if targets.is_empty() {
+        Health::Unknown
+    } else {
+        health
+    };
+    let document = json!({
+        "schema_version": 1, "generation": generation, "sequence": sequence,
+        "mode": "live", "generated_at": OffsetDateTime::now_utc().format(&Rfc3339)?,
+        "summary": {"health": health.label(), "fresh": fresh, "total": targets.len(), "open_incidents": incident_count},
+        "targets": visible_targets, "incidents": incidents, "truncated": targets.len() > 8 || incident_count > 5,
+    });
+    Snapshot::encode(&document, generation, sequence)
+}
+
+struct Current {
+    targets: Vec<Target>,
+    journal: Option<rusqlite::Connection>,
+    sequence: u64,
+    published_at: Instant,
+    project_observation: u64,
+    project_observed_at: Instant,
+    http_revision: u64,
+}
+
+struct WorkerRuntime {
+    snapshot: RwLock<Snapshot>,
+    current: Mutex<Current>,
+    slots: Semaphore,
+    generation: String,
+}
+
+pub(super) struct Live {
+    runtime: Arc<WorkerRuntime>,
+    workers: Mutex<Vec<Worker>>,
+    approved: HashSet<SocketAddr>,
+    non_http_ids: HashSet<String>,
+}
+
+struct Worker {
+    http: bool,
+    task: JoinHandle<()>,
+}
+
+pub(super) struct PreparedHttp(Vec<(HttpSource, Probe, Duration)>);
+
+impl Live {
+    pub(super) fn start(path: &Path, database: Option<&Path>) -> LiveResult<Self> {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_CONFIG_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_CONFIG_BYTES {
+            return Err("source configuration exceeds 32 KiB".into());
+        }
+        let mut config: Config = serde_json::from_slice(&bytes)?;
+        let approved: HashSet<_> = config
+            .approved_http_addresses
+            .iter()
+            .copied()
+            .chain(config.http.iter().map(|source| source.approved_address))
+            .collect();
+        let mut pending_bootstrap = None;
+        if let Some(path) = database {
+            let connection = rusqlite::Connection::open(path)?;
+            connection.busy_timeout(Duration::from_millis(100))?;
+            crate::sources::initialize(&connection)?;
+            let (sources, should_bootstrap) =
+                crate::sources::load_effective(&connection, &config.http)?;
+            config.http = sources;
+            if should_bootstrap {
+                pending_bootstrap = Some((connection, config.http.clone()));
+            }
+        }
+        let count = config.http.len() + config.github.len() + usize::from(config.host.is_some());
+        if count > 32 {
+            return Err("configure at most 32 sources".into());
+        }
+        let mut ids = HashSet::new();
+        let mut targets = Vec::with_capacity(count);
+        let mut probes = Vec::with_capacity(count);
+        let mut register =
+            |id: String, name: String, probe: Probe, interval_s: u64| -> LiveResult<()> {
+                if !valid_source_fields(&id, &name, interval_s) || !ids.insert(id.clone()) {
+                    return Err("invalid source ID, name or interval".into());
+                }
+                targets.push(Target {
+                    id,
+                    name,
+                    kind: probe.kind(),
+                    ttl_s: (interval_s * 3).max(30),
+                    health: Health::Unknown,
+                    streak: 0,
+                    collection: CollectionStatus::Pending,
+                    last: None,
+                    last_success_at: None,
+                    incident: None,
+                    latency: VecDeque::new(),
+                });
+                probes.push((probe, Duration::from_secs(interval_s)));
+                Ok(())
+            };
+        for source in config.http {
+            if !approved.contains(&source.approved_address) {
+                continue;
+            }
+            if !safe_admin_url(&source.url) {
+                return Err("invalid approved HTTP destination".into());
+            }
+            let probe = HttpProbe::with_timeout(
+                &source.url,
+                source.approved_address,
+                source.expected_status,
+                source.timeout_s,
+            )
+            .map_err(|_| "invalid approved HTTP destination")?;
+            register(
+                source.id,
+                source.name,
+                Probe::Http(probe),
+                source.interval_s,
+            )?;
+        }
+        if let Some(source) = config.host {
+            let probe = HostProbe::new(source.mount)?;
+            register(
+                source.id,
+                source.name,
+                Probe::Host(Arc::new(Mutex::new(probe))),
+                10,
+            )?;
+        }
+        for source in config.github {
+            let probe = GitHubProbe::for_workflow(
+                &source.owner,
+                &source.repository,
+                source.workflow.as_deref(),
+                &source.branch,
+                &source.token_file,
+            )?;
+            register(source.id, source.name, Probe::GitHub(probe), 60)?;
+        }
+        if let Some((mut connection, sources)) = pending_bootstrap
+            && !crate::sources::commit_bootstrap(&mut connection, &sources)?
+        {
+            return Err("HTTP sources changed during LIVE startup".into());
+        }
+        let non_http_ids = targets
+            .iter()
+            .filter(|target| target.kind != "http")
+            .map(|target| target.id.clone())
+            .collect();
+        let journal = database.map(rusqlite::Connection::open).transpose()?;
+        if let Some(journal) = &journal {
+            journal.busy_timeout(Duration::from_millis(100))?;
+            history::initialize(journal)?;
+            for record in history::active(journal)? {
+                if let Some(target) = targets
+                    .iter_mut()
+                    .find(|target| target.id == record.source_id)
+                {
+                    target.incident = Some(Incident {
+                        id: Uuid::parse_str(&record.id)?,
+                        opened_at: OffsetDateTime::parse(&record.opened_at, &Rfc3339)?,
+                    });
+                }
+            }
+        }
+        let generation = format!("live-{}", Uuid::new_v4().simple());
+        let runtime = Arc::new(WorkerRuntime {
+            snapshot: RwLock::new(encode(&targets, &generation, 0)?),
+            current: Mutex::new(Current {
+                targets,
+                journal,
+                sequence: 0,
+                published_at: Instant::now(),
+                project_observation: 0,
+                project_observed_at: Instant::now(),
+                http_revision: 0,
+            }),
+            slots: Semaphore::new(4),
+            generation,
+        });
+        let workers = probes
+            .into_iter()
+            .enumerate()
+            .map(|(index, (probe, interval))| {
+                let id = runtime
+                    .current
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .targets[index]
+                    .id
+                    .clone();
+                spawn_worker(
+                    id,
+                    probe,
+                    interval,
+                    Duration::from_millis(index as u64 * 25),
+                    0,
+                    runtime.clone(),
+                )
+            })
+            .collect();
+        Ok(Self {
+            runtime,
+            workers: Mutex::new(workers),
+            approved,
+            non_http_ids,
+        })
+    }
+
+    pub(super) fn with_snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
+        let snapshot = self
+            .runtime
+            .snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        read(&snapshot)
+    }
+
+    pub(super) fn with_projected_snapshot<T>(
+        &self,
+        document: &crate::projects::Document,
+        read: impl FnOnce(&Snapshot, Vec<Value>, u64, u64) -> T,
+    ) -> LiveResult<T> {
+        let current = self
+            .runtime
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let age = Instant::now().duration_since(current.project_observed_at);
+        let age_s = age.as_secs() + u64::from(age.subsec_nanos() > 0);
+        let projects = document
+            .projects
+            .iter()
+            .map(|project| {
+                project_summary(
+                    project,
+                    &current.targets,
+                    current.project_observed_at,
+                    age_s,
+                )
+            })
+            .collect::<LiveResult<Vec<_>>>()?;
+        Ok(self
+            .with_snapshot(|snapshot| read(snapshot, projects, current.project_observation, age_s)))
+    }
+
+    pub(super) fn approved_addresses(&self) -> Vec<SocketAddr> {
+        let mut values: Vec<_> = self.approved.iter().copied().collect();
+        values.sort_unstable();
+        values
+    }
+
+    pub(super) fn project_sources(&self) -> Vec<crate::projects::Source> {
+        let state = self
+            .runtime
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .targets
+            .iter()
+            .map(|target| crate::projects::Source {
+                id: target.id.clone(),
+                name: target.name.clone(),
+                kind: target.kind.to_owned(),
+            })
+            .collect()
+    }
+
+    pub(super) fn permits_http(&self, source: &HttpSource) -> bool {
+        self.approved.contains(&source.approved_address) && !self.non_http_ids.contains(&source.id)
+    }
+
+    pub(super) fn prepare_http(&self, sources: Vec<HttpSource>) -> LiveResult<PreparedHttp> {
+        if sources.len() + self.non_http_ids.len() > 32 {
+            return Err("configure at most 32 sources".into());
+        }
+        let mut ids = HashSet::new();
+        let mut prepared = Vec::with_capacity(sources.len());
+        for source in sources {
+            if !self.approved.contains(&source.approved_address) {
+                continue;
+            }
+            if !valid_source_fields(&source.id, &source.name, source.interval_s)
+                || !ids.insert(source.id.clone())
+                || self.non_http_ids.contains(&source.id)
+                || !safe_admin_url(&source.url)
+            {
+                return Err("invalid or unapproved HTTP source".into());
+            }
+            let probe = HttpProbe::with_timeout(
+                &source.url,
+                source.approved_address,
+                source.expected_status,
+                source.timeout_s,
+            )
+            .map_err(|_| "invalid approved HTTP destination")?;
+            let interval = Duration::from_secs(source.interval_s);
+            prepared.push((source, Probe::Http(probe), interval));
+        }
+        Ok(PreparedHttp(prepared))
+    }
+
+    pub(super) fn apply_http(
+        &self,
+        prepared: PreparedHttp,
+        save: impl FnOnce() -> LiveResult<bool>,
+    ) -> LiveResult<bool> {
+        let mut workers = self
+            .workers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .runtime
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let old_http: Vec<_> = state
+            .targets
+            .iter()
+            .filter(|target| target.kind == "http")
+            .cloned()
+            .collect();
+        let mut next = Vec::with_capacity(prepared.0.len() + self.non_http_ids.len());
+        for (source, _, _) in &prepared.0 {
+            let mut target = old_http
+                .iter()
+                .find(|target| target.id == source.id)
+                .cloned()
+                .unwrap_or(Target {
+                    id: source.id.clone(),
+                    name: source.name.clone(),
+                    kind: "http",
+                    ttl_s: (source.interval_s * 3).max(30),
+                    health: Health::Unknown,
+                    streak: 0,
+                    collection: CollectionStatus::Pending,
+                    last: None,
+                    last_success_at: None,
+                    incident: None,
+                    latency: VecDeque::new(),
+                });
+            target.name.clone_from(&source.name);
+            target.ttl_s = (source.interval_s * 3).max(30);
+            target.health = Health::Unknown;
+            target.streak = 0;
+            target.collection = CollectionStatus::Pending;
+            target.last = None;
+            target.last_success_at = None;
+            target.latency.clear();
+            next.push(target);
+        }
+        next.extend(
+            state
+                .targets
+                .iter()
+                .filter(|target| target.kind != "http")
+                .cloned(),
+        );
+        let sequence = state
+            .sequence
+            .checked_add(1)
+            .ok_or("snapshot sequence exhausted")?;
+        let revision = state
+            .http_revision
+            .checked_add(1)
+            .ok_or("HTTP worker revision exhausted")?;
+        let project_observation = state
+            .project_observation
+            .checked_add(1)
+            .ok_or("project sequence exhausted")?;
+        let encoded = encode(&next, &self.runtime.generation, sequence)?;
+        // Keep old workers out of the journal between committing the edit and retiring their revision.
+        if !save()? {
+            return Ok(false);
+        }
+        workers.retain(|worker| {
+            if worker.http {
+                worker.task.abort();
+            }
+            !worker.http
+        });
+        state.targets = next;
+        state.sequence = sequence;
+        state.project_observation = project_observation;
+        state.project_observed_at = Instant::now();
+        state.http_revision = revision;
+        *self
+            .runtime
+            .snapshot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = encoded;
+        drop(state);
+
+        for (index, (source, probe, interval)) in prepared.0.into_iter().enumerate() {
+            workers.push(spawn_worker(
+                source.id,
+                probe,
+                interval,
+                Duration::from_millis(index as u64 * 25),
+                revision,
+                self.runtime.clone(),
+            ));
+        }
+        Ok(true)
+    }
+
+    pub(super) async fn test_http(&self, source: HttpSource) -> LiveResult<ProbeResult> {
+        let mut prepared = self.prepare_http(vec![source])?.0;
+        let (_, probe, _) = prepared.pop().ok_or("missing HTTP source")?;
+        let Probe::Http(probe) = probe else {
+            return Err("invalid HTTP probe".into());
+        };
+        Ok(probe.collect().await)
+    }
+}
+
+impl Current {
+    fn apply(
+        &mut self,
+        source_id: &str,
+        result: Check,
+        generation: &str,
+        snapshot: &RwLock<Snapshot>,
+    ) -> LiveResult<()> {
+        let now = Instant::now();
+        let unchanged = matches!(result, Check::Unchanged);
+        let wall_time = OffsetDateTime::now_utc();
+        let Some(index) = self
+            .targets
+            .iter()
+            .position(|target| target.id == source_id)
+        else {
+            return Ok(());
+        };
+        let previous = &self.targets[index];
+        let mut next = previous.clone();
+        next.accept(result, now, wall_time);
+        let project_observation = if !unchanged || next.last.is_some() {
+            Some(
+                self.project_observation
+                    .checked_add(1)
+                    .ok_or("project sequence exhausted")?,
+            )
+        } else {
+            None
+        };
+        let publish = !unchanged
+            || previous.health != next.health
+            || previous.collection != next.collection
+            || self.targets.iter().enumerate().any(|(position, target)| {
+                let updated = if position == index { &next } else { target };
+                target.freshness(self.published_at) != updated.freshness(now)
+            });
+        let transition = match (&previous.incident, &next.incident) {
+            (None, Some(incident)) => {
+                if let Some(journal) = &self.journal {
+                    history::open(
+                        journal,
+                        &history::Record {
+                            id: incident.id.simple().to_string(),
+                            source_id: next.id.clone(),
+                            opened_at: incident.opened_at.format(&Rfc3339)?,
+                            resolved_at: None,
+                            resolution_reason: None,
+                        },
+                    )?;
+                }
+                Some("opened")
+            }
+            (Some(incident), None) => {
+                if let Some(journal) = &self.journal {
+                    history::resolve(
+                        journal,
+                        &incident.id.simple().to_string(),
+                        &wall_time.format(&Rfc3339)?,
+                    )?;
+                }
+                Some("recovered")
+            }
+            _ => None,
+        };
+        if let Some(transition) = transition {
+            eprintln!("OpsGlyph incident {transition} for {}", next.id);
+        }
+        self.targets[index] = next;
+        if let Some(project_observation) = project_observation {
+            self.project_observation = project_observation;
+            self.project_observed_at = now;
+        }
+        if !publish {
+            return Ok(());
+        }
+        let sequence = self.sequence + 1;
+        let encoded = encode(&self.targets, generation, sequence)?;
+        *snapshot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = encoded;
+        self.published_at = now;
+        self.sequence = sequence;
+        Ok(())
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        for worker in self
+            .workers
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            worker.task.abort();
+        }
+    }
+}
+
+fn valid_source_fields(id: &str, name: &str, interval_s: u64) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && !name.trim().is_empty()
+        && name.len() <= 48
+        && !name.chars().any(char::is_control)
+        && (1..=300).contains(&interval_s)
+}
+
+fn safe_admin_url(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| {
+        url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+}
+
+fn spawn_worker(
+    source_id: String,
+    mut probe: Probe,
+    interval: Duration,
+    initial_delay: Duration,
+    revision: u64,
+    runtime: Arc<WorkerRuntime>,
+) -> Worker {
+    let http = matches!(probe, Probe::Http(_));
+    let task = tokio::spawn(async move {
+        sleep(initial_delay).await;
+        loop {
+            let Ok(permit) = runtime.slots.acquire().await else {
+                break;
+            };
+            let (result, delay) = probe.collect(interval).await;
+            drop(permit);
+            let publication = runtime.clone();
+            let id = source_id.clone();
+            let update = tokio::task::spawn_blocking(move || {
+                let mut state = publication
+                    .current
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // A blocking completion may outlive its cancelled HTTP worker.
+                if http && state.http_revision != revision {
+                    return Ok(());
+                }
+                state.apply(&id, result, &publication.generation, &publication.snapshot)
+            })
+            .await;
+            if !matches!(update, Ok(Ok(()))) {
+                eprintln!("OpsGlyph could not publish an observation");
+            }
+            sleep(delay).await;
+        }
+    });
+    Worker { http, task }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn projects_distinguish_optional_coverage_and_current_incidents() {
+        let start = Instant::now();
+        let observed_at = OffsetDateTime::now_utc();
+        let mut good = Target {
+            id: "required".into(),
+            name: "Required API".into(),
+            kind: "http",
+            ttl_s: 30,
+            health: Health::Unknown,
+            streak: 0,
+            collection: CollectionStatus::Pending,
+            last: None,
+            last_success_at: None,
+            incident: None,
+            latency: VecDeque::new(),
+        };
+        good.accept(
+            Check::Observed {
+                verdict: Verdict::Good,
+                metrics: json!({}),
+            },
+            start,
+            observed_at,
+        );
+        let mut project: crate::projects::Project = serde_json::from_value(json!({
+            "id": "test", "name": "Test", "glyph": "pulse",
+            "sources": [{"id":"required","required":true},{"id":"optional","required":false}],
+        }))
+        .unwrap();
+        let healthy = project_summary(&project, std::slice::from_ref(&good), start, 0).unwrap();
+        assert_eq!(healthy["health"], "ok");
+        assert_eq!(healthy["verified_required"], 1);
+        assert_eq!(healthy["valid_for_s"], 30);
+        let aged = project_summary(&project, std::slice::from_ref(&good), start, 31).unwrap();
+        assert_eq!(aged["health"], "unknown");
+        assert_eq!(aged["valid_for_s"], 0);
+        project.sources[1].required = true;
+        let incomplete = project_summary(&project, std::slice::from_ref(&good), start, 0).unwrap();
+        assert_eq!(incomplete["health"], "unknown");
+        assert_eq!(incomplete["source"], "optional");
+        let mut broken = good.clone();
+        broken.id = "optional".into();
+        broken.name = "Broken endpoint".into();
+        for _ in 0..2 {
+            broken.accept(
+                Check::Observed {
+                    verdict: Verdict::Bad,
+                    metrics: json!({}),
+                },
+                start,
+                observed_at,
+            );
+        }
+        broken.ttl_s = 90;
+        let incident =
+            project_summary(&project, &[good.clone(), broken.clone()], start, 0).unwrap();
+        assert_eq!(incident["health"], "critical");
+        assert_eq!(incident["valid_for_s"], 90);
+        assert_eq!(incident["coverage_for_s"], 30);
+        assert_eq!(incident["source"], "Broken endpoint");
+        assert_eq!(incident["verified_required"], 2);
+
+        let after_coverage_expiry =
+            project_summary(&project, &[good.clone(), broken.clone()], start, 31).unwrap();
+        assert_eq!(after_coverage_expiry["health"], "critical");
+        assert_eq!(after_coverage_expiry["verified_required"], 1);
+
+        good.health = Health::Critical;
+        broken.health = Health::Warning;
+        let targets = vec![good, broken];
+        let legacy = encode(&targets, "late-test", 1).unwrap();
+        let feed = Live {
+            runtime: Arc::new(WorkerRuntime {
+                snapshot: RwLock::new(legacy),
+                current: Mutex::new(Current {
+                    targets,
+                    journal: None,
+                    sequence: 1,
+                    published_at: start,
+                    project_observation: 1,
+                    project_observed_at: start,
+                    http_revision: 0,
+                }),
+                slots: Semaphore::new(4),
+                generation: "late-test".into(),
+            }),
+            workers: Mutex::new(Vec::new()),
+            approved: HashSet::new(),
+            non_http_ids: HashSet::new(),
+        };
+        let document = crate::projects::Document {
+            projects: vec![project],
+        };
+        tokio::time::advance(Duration::from_secs(31)).await;
+        feed.with_projected_snapshot(&document, |_, items, _, age_s| {
+            assert_eq!(age_s, 31);
+            assert_eq!(items[0]["health"], "warning");
+            assert_eq!(items[0]["source"], "Broken endpoint");
+            assert_eq!(items[0]["valid_for_s"], 90);
+            assert_eq!(items[0]["verified_required"], 1);
+        })
+        .unwrap();
+        tokio::time::advance(Duration::from_secs(59)).await;
+        feed.with_projected_snapshot(&document, |_, items, _, age_s| {
+            assert_eq!(age_s, 90);
+            assert_eq!(items[0]["health"], "unknown");
+            assert_eq!(items[0]["verified_required"], 0);
+        })
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn github_revalidation_keeps_cached_measurements_fresh() {
+        let started_at = Instant::now();
+        let observed_at = OffsetDateTime::now_utc();
+        let mut target = Target {
+            id: "github".into(),
+            name: "Delivery".into(),
+            kind: "github",
+            ttl_s: 180,
+            health: Health::Unknown,
+            streak: 0,
+            collection: CollectionStatus::Pending,
+            last: None,
+            last_success_at: None,
+            incident: None,
+            latency: VecDeque::new(),
+        };
+        target.accept(
+            Check::Observed {
+                verdict: Verdict::Good,
+                metrics: json!({"workflow": "cached"}),
+            },
+            started_at,
+            observed_at,
+        );
+        let snapshot = RwLock::new(encode(std::slice::from_ref(&target), "generation", 1).unwrap());
+        let mut state = Current {
+            targets: vec![target],
+            journal: None,
+            sequence: 1,
+            published_at: started_at,
+            project_observation: 1,
+            project_observed_at: started_at,
+            http_revision: 0,
+        };
+        for _ in 0..4 {
+            tokio::time::advance(Duration::from_secs(60)).await;
+            state
+                .apply("github", Check::Unchanged, "generation", &snapshot)
+                .unwrap();
+        }
+        assert_eq!(state.targets[0].freshness(Instant::now()), "fresh");
+        assert_eq!(
+            state.targets[0].last.as_ref().unwrap().wall_time,
+            observed_at
+        );
+        assert_eq!(
+            state.sequence, 1,
+            "an unchanged fresh snapshot keeps its ETag"
+        );
+        assert_eq!(state.project_observation, 5);
+        assert_eq!(state.project_observed_at, Instant::now());
+
+        for (check, expected) in [
+            (Check::Unavailable, "unavailable"),
+            (Check::RateLimited, "rate_limited"),
+        ] {
+            state
+                .apply("github", check, "generation", &snapshot)
+                .unwrap();
+            assert!(matches!(state.targets[0].health, Health::Unknown));
+            let target = state.targets[0].as_json(Instant::now()).unwrap();
+            assert_eq!(target["metrics"]["collection_status"], expected);
+            assert_eq!(target["metrics"]["workflow"], "cached");
+        }
+        state
+            .apply("github", Check::Unchanged, "generation", &snapshot)
+            .unwrap();
+        assert!(matches!(state.targets[0].health, Health::Ok));
+        let target = state.targets[0].as_json(Instant::now()).unwrap();
+        assert_eq!(target["metrics"]["collection_status"], "current");
+        assert_eq!(
+            state.targets[0].last.as_ref().unwrap().wall_time,
+            observed_at
+        );
+    }
+}

@@ -1,0 +1,33 @@
+[Unit]
+Description=OpsGlyph operations dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=opsglyph
+Group=opsglyph
+UMask=0077
+Environment=OPSGLYPH_DEVICE_BIND=127.0.0.1:8443
+Environment=OPSGLYPH_DATABASE=/var/lib/opsglyph/state.sqlite3
+EnvironmentFile=-/etc/opsglyph/opsglyph.env
+ExecStart=/opt/opsglyph/current/opsglyph-server ${OPSGLYPH_DEVICE_BIND} /etc/opsglyph/tls/server.pem /etc/opsglyph/tls/server.key loopback 127.0.0.1:8099 ${OPSGLYPH_DATABASE}
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=10s
+StateDirectory=opsglyph
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/opsglyph
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

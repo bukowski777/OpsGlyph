@@ -1,0 +1,71 @@
+cmake_minimum_required(VERSION 3.24)
+project(opsglyph_simulator LANGUAGES C CXX)
+
+include(CTest)
+include(FetchContent)
+find_package(SDL2 2.0.20 CONFIG REQUIRED)
+find_package(CURL REQUIRED)
+find_package(Threads REQUIRED)
+
+function(fetch_pinned name archive url hash)
+    set(cache "${CMAKE_CURRENT_SOURCE_DIR}/../.build/downloads/${archive}")
+    if(EXISTS "${cache}")
+        set(url "${cache}")
+    endif()
+    FetchContent_Declare(${name} URL "${url}" URL_HASH "SHA256=${hash}")
+    FetchContent_MakeAvailable(${name})
+endfunction()
+
+set(firmware "${CMAKE_CURRENT_SOURCE_DIR}/../firmware")
+set(fixtures "${CMAKE_CURRENT_SOURCE_DIR}/../contracts/v1/fixtures")
+set(LV_BUILD_CONF_DIR "${firmware}/include" CACHE PATH "Shared LVGL configuration" FORCE)
+set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "Exclude LVGL examples" FORCE)
+set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "Exclude LVGL demos" FORCE)
+set(CONFIG_LV_USE_THORVG OFF CACHE BOOL "Exclude vector rendering" FORCE)
+set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "Exclude bundled ThorVG" FORCE)
+set(LV_FETCH_DEPENDENCIES OFF CACHE BOOL "Use configured LVGL dependencies" FORCE)
+fetch_pinned(lvgl lvgl-v9.6.0.tar.gz https://codeload.github.com/lvgl/lvgl/tar.gz/refs/tags/v9.6.0
+    b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df)
+target_compile_definitions(lvgl PUBLIC OPSGLYPH_DESKTOP=1)
+# SDL2's Linux dummy video driver only exposes a software renderer.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(lvgl PUBLIC LV_SDL_ACCELERATED=0)
+endif()
+target_link_libraries(lvgl PUBLIC SDL2::SDL2)
+fetch_pinned(arduinojson ArduinoJson-v7.4.3.tar.gz
+    https://codeload.github.com/bblanchon/ArduinoJson/tar.gz/refs/tags/v7.4.3
+    a2a8a277fc3cd0404499199bf1468682ea3688f354be0eaf6af8648366911257)
+
+function(opsglyph_cpp target)
+    target_compile_features(${target} PUBLIC cxx_std_17)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endfunction()
+
+add_library(opsglyph-model "${firmware}/src/model/snapshot.cpp")
+target_link_libraries(opsglyph-model PRIVATE ArduinoJson)
+target_include_directories(opsglyph-model PUBLIC "${firmware}/src")
+opsglyph_cpp(opsglyph-model)
+
+add_library(opsglyph-http http_client.cpp)
+target_link_libraries(opsglyph-http PRIVATE CURL::libcurl Threads::Threads)
+target_include_directories(opsglyph-http PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${firmware}/src")
+opsglyph_cpp(opsglyph-http)
+
+add_executable(opsglyph-simulator main.cpp "${firmware}/src/ui/overview.cpp")
+target_link_libraries(opsglyph-simulator PRIVATE opsglyph-model opsglyph-http lvgl::lvgl)
+opsglyph_cpp(opsglyph-simulator)
+
+if(BUILD_TESTING)
+    add_executable(snapshot-test tests/snapshot_test.cpp)
+    target_link_libraries(snapshot-test PRIVATE opsglyph-model)
+    opsglyph_cpp(snapshot-test)
+    add_test(NAME snapshot COMMAND snapshot-test "${fixtures}")
+    add_executable(http-client-test tests/http_client_test.cpp)
+    target_include_directories(http-client-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(http-client-test PRIVATE opsglyph-model opsglyph-http)
+    opsglyph_cpp(http-client-test)
+    add_test(NAME simulator COMMAND opsglyph-simulator "${fixtures}"
+        --capture "${CMAKE_CURRENT_BINARY_DIR}/screenshots")
+    set_tests_properties(simulator PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy" TIMEOUT 20)
+endif()

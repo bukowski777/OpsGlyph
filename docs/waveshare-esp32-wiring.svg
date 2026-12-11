@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="836" viewBox="0 0 960 836" role="img" aria-labelledby="title description" xml:lang="fr">
+  <title id="title">Branchement du Waveshare 3.5inch RPi LCD (F) sur un ESP32 classique</title>
+  <desc id="description">Les 13 broches du faisceau GH1.25 sont numérotées selon Waveshare. La masse relie l’écran, l’ESP32 et l’alimentation de l’écran. La sortie 5 V de cette alimentation va uniquement à VCC écran. Repérer la broche 1 et confirmer la révision du circuit hors tension.</desc>
+  <defs>
+    <style>
+      text { font-family: system-ui, sans-serif; fill: #142638; }
+      .subtitle { fill: #495c6e; font-size: 17px; }
+      .heading { font-size: 23px; font-weight: 700; }
+      .pin, .signal { font-family: ui-monospace, Menlo, monospace; font-size: 18px; font-weight: 600; }
+      .pin { fill: currentColor; }
+      .touch { color: #067560; }
+      .display { color: #2154a0; }
+      .ground { color: #334c62; }
+      .power { color: #a44c12; }
+      .wire { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; }
+      .optional .wire { stroke-dasharray: 6 6; }
+      .terminal { fill: currentColor; }
+      .optional .terminal { fill: #fff; stroke: currentColor; stroke-width: 2; }
+    </style>
+    <circle id="terminal" r="4.25"/>
+  </defs>
+
+  <rect width="960" height="836" fill="#f3f6fa"/>
+  <text x="32" y="58" font-size="35" font-weight="750">Waveshare 3,5″ → ESP32</text>
+  <text class="subtitle" x="33" y="88">3.5inch RPi LCD (F) · Schéma de câblage OpsGlyph</text>
+
+  <rect x="32" y="116" width="286" height="590" rx="14" fill="#fff" stroke="#b8c6d4"/>
+  <rect x="601" y="116" width="327" height="493" rx="14" fill="#fff" stroke="#b8c6d4"/>
+  <rect x="601" y="619" width="327" height="87" rx="14" fill="#fff4e8" stroke="#d7a47f"/>
+
+  <text class="heading" x="54" y="152">Écran Waveshare</text>
+  <text class="subtitle" x="54" y="178">Prise GH1.25 à 13 broches</text>
+  <text class="heading" x="624" y="152">ESP32 DevKit classique</text>
+  <text class="subtitle" x="624" y="178">Alimentation USB · Logique 3,3 V</text>
+  <text x="624" y="644" font-size="18" font-weight="700">Alimentation écran 5 V régulée*</text>
+
+  <path d="M53 328h244 M622 328h285 M53 565h244 M622 565h285 M53 624h244" stroke="#d8e1eb"/>
+  <text x="458" y="203" text-anchor="middle" font-size="14" font-weight="700" fill="#067560">TACTILE GT911 · I²C</text>
+  <text x="458" y="342" text-anchor="middle" font-size="14" font-weight="700" fill="#2154a0">LCD ST7796S · SPI ET COMMANDE</text>
+
+  <g id="pin-1" class="touch" transform="translate(0 214)">
+    <text class="pin" x="54" y="6">01</text>
+    <text class="signal" x="103" y="6">TP_RST</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO32</text>
+  </g>
+  <g id="pin-2" class="touch" transform="translate(0 246)">
+    <text class="pin" x="54" y="6">02</text>
+    <text class="signal" x="103" y="6">TP_INT</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO33</text>
+  </g>
+  <g id="pin-3" class="touch" transform="translate(0 278)">
+    <text class="pin" x="54" y="6">03</text>
+    <text class="signal" x="103" y="6">TP_SCL</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO22</text>
+  </g>
+  <g id="pin-4" class="touch" transform="translate(0 310)">
+    <text class="pin" x="54" y="6">04</text>
+    <text class="signal" x="103" y="6">TP_SDA</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO21</text>
+  </g>
+  <g id="pin-5" class="display" transform="translate(0 351)">
+    <text class="pin" x="54" y="6">05</text>
+    <text class="signal" x="103" y="6">LCD_BL</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO25</text>
+  </g>
+  <g id="pin-6" class="display" transform="translate(0 383)">
+    <text class="pin" x="54" y="6">06</text>
+    <text class="signal" x="103" y="6">LCD_RST</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO26</text>
+  </g>
+  <g id="pin-7" class="display" transform="translate(0 415)">
+    <text class="pin" x="54" y="6">07</text>
+    <text class="signal" x="103" y="6">LCD_DC</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO27</text>
+  </g>
+  <g id="pin-8" class="display" transform="translate(0 447)">
+    <text class="pin" x="54" y="6">08</text>
+    <text class="signal" x="103" y="6">LCD_CS</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO13</text>
+  </g>
+  <g id="pin-9" class="display" transform="translate(0 479)">
+    <text class="pin" x="54" y="6">09</text>
+    <text class="signal" x="103" y="6">SCLK</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO18</text>
+  </g>
+  <g id="pin-10" class="display" transform="translate(0 511)">
+    <text class="pin" x="54" y="6">10</text>
+    <text class="signal" x="103" y="6">MOSI</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO23</text>
+  </g>
+  <g id="pin-11" class="display optional" transform="translate(0 543)">
+    <text class="pin" x="54" y="6">11</text>
+    <text class="signal" x="103" y="6">MISO</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GPIO19 · facultatif</text>
+  </g>
+  <g id="pin-12" class="ground" transform="translate(0 589)">
+    <text class="pin" x="54" y="6">12</text>
+    <text class="signal" x="103" y="6">GND</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">GND</text>
+  </g>
+  <g id="pin-13" class="power" transform="translate(0 684)">
+    <text class="pin" x="54" y="6">13</text>
+    <text class="signal" x="103" y="6">VCC</text>
+    <path class="wire" d="M318 0H601"/>
+    <use class="terminal" href="#terminal" x="318"/>
+    <use class="terminal" href="#terminal" x="601"/>
+    <text class="signal" x="624" y="6">+5 V</text>
+  </g>
+  <g class="ground">
+    <path class="wire" d="M453 589V659H601"/>
+    <use class="terminal" href="#terminal" x="453" y="589"/>
+    <use class="terminal" href="#terminal" x="601" y="659"/>
+    <text class="signal" x="624" y="665">GND</text>
+  </g>
+
+  <text x="32" y="744" font-size="17" font-weight="700">Vue arrière Waveshare · Broche 1 côté carré cuivré · Broche 13 côté contacts à ressort</text>
+  <text class="subtitle" x="32" y="772">Contrôle le faisceau au multimètre hors tension. Les couleurs indiquent les fonctions.</text>
+  <text class="subtitle" x="32" y="805">* Vérifie la révision du circuit de l’écran avant de raccorder son alimentation 5 V.</text>
+</svg>
