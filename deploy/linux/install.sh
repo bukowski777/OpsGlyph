@@ -2,13 +2,19 @@
 set -eu
 
 if [ "$#" -ne 3 ]; then
-    echo "Usage: $0 VERSION ARM64_BINARY SHA256" >&2
+    echo "Usage: $0 VERSION SERVER_BINARY SHA256" >&2
     exit 2
 fi
 
 version=$1
 binary=$2
 expected=$3
+stage=${OPSGLYPH_INSTALL_ROOT:-}
+machine='183 0'
+# Allow the amd64 rehearsal only in a staging directory. System installs stay ARM64.
+if [ -n "$stage" ] && [ "$(uname -s -m)" = 'Linux x86_64' ]; then
+    machine='62 0'
+fi
 case "$version" in ''|*[!0-9.]*) exit 2 ;; esac
 printf '%s\n' "$version" | awk -F. 'NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { valid=1 } END { exit !valid }'
 verify_binary() {
@@ -19,14 +25,13 @@ verify_binary() {
     fi
     header=$(od -An -tu1 -N6 -- "$1" | awk '{$1=$1;print}')
     architecture=$(od -An -tu1 -j18 -N2 -- "$1" | awk '{$1=$1;print}')
-    if [ "$header" != '127 69 76 70 2 1' ] || [ "$architecture" != '183 0' ]; then
-        echo 'Expected a little-endian Linux ARM64 ELF executable.' >&2
+    if [ "$header" != '127 69 76 70 2 1' ] || [ "$architecture" != "$machine" ]; then
+        echo 'Expected a little-endian 64-bit Linux ELF for the target architecture.' >&2
         exit 2
     fi
 }
 verify_binary "$binary"
 
-stage=${OPSGLYPH_INSTALL_ROOT:-}
 case "$stage" in
     '')
         if [ "$(uname -s -m)" != 'Linux aarch64' ] || [ "$(id -u)" != 0 ]; then

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run as an unprivileged user on Linux with a disposable ARM64 ELF fixture.
+# Run as an unprivileged user on Linux with a matching ARM64 or amd64 ELF fixture.
 set -eu
 [ "$#" -eq 1 ] && [ -f "$1" ] || exit 2
 [ "$(id -u)" != 0 ] || { echo 'Run the installer tests without root.' >&2; exit 2; }
@@ -30,9 +30,19 @@ if MARKER="$work/account-lookup" PATH="$work/bin:$PATH" OPSGLYPH_INSTALL_ROOT=''
 export OPSGLYPH_INSTALL_ROOT="$work/stage"
 current="$work/stage/opt/opsglyph/current"
 if sh "$installer" 0.1.0 "$work/first" "$second"; then exit 1; fi
-printf 'This fixture is not an ARM64 executable.' > "$work/text"
+printf 'This fixture is not an ELF executable.' > "$work/text"
 text_hash=$(sha256sum < "$work/text" | cut -d' ' -f1)
 if sh "$installer" 0.1.0 "$work/text" "$text_hash"; then exit 1; fi
+# A valid digest must not let a different ELF machine pass the staging gate.
+cp -- "$work/first" "$work/foreign"
+case "$(uname -s -m)" in
+    'Linux aarch64') foreign_machine='\076\000' ;;
+    'Linux x86_64') foreign_machine='\267\000' ;;
+    *) exit 2 ;;
+esac
+printf '%b' "$foreign_machine" | dd of="$work/foreign" bs=1 seek=18 conv=notrunc 2>/dev/null
+foreign_hash=$(sha256sum < "$work/foreign" | cut -d' ' -f1)
+if sh "$installer" 0.1.0 "$work/foreign" "$foreign_hash"; then exit 1; fi
 [ ! -e "$current" ]
 sh "$installer" 0.1.0 "$work/first" "$first"
 sh "$installer" 0.1.0 "$work/first" "$first"

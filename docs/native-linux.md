@@ -26,6 +26,19 @@ curl --cacert /path/to/issuing-ca.pem https://localhost:8443/readyz
 
 The dashboard opens at `http://127.0.0.1:8099` on the host. The service runs as `opsglyph` and keeps its writable directory separate from its executable and configuration. [Systemd execution settings](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
 
+## Rehearse installation without root
+
+On a native Linux x86-64 or AArch64 test host with GNU coreutils and `flock`, run the following as an unprivileged user in a clean checkout. Use a disposable build of the matching architecture. The installer test uses a temporary staging root, checks the ELF machine and digest, rejects an incompatible binary and exercises repeat installation, upgrade and rollback. The smoke test uses a temporary certificate and loopback HTTPS.
+
+```sh
+./scripts/build server
+binary="$PWD/.build/rust-target/release/opsglyph-server"
+sh deploy/linux/tests/install.sh "$binary"
+python3 server/tests/https_smoke.py "$binary"
+```
+
+On Linux x86-64, a staging root selects the amd64 machine check. System installation still requires an ARM64 host. A staged rehearsal does not exercise systemd or establish host support.
+
 ## Back up and restore settings
 
 Use Python's SQLite backup API while reads and writes continue. The destination must be a new file in an approved backup location.
