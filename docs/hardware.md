@@ -64,5 +64,6 @@ The classic ESP32-D0WD-V3 rev. 3.1 with 4 MiB of flash drove the ST7796S LCD in 
 | Local DEMO, 101 accumulated partial flushes | 15.126 ms mean, 25.231 ms maximum |
 | LIVE, one paired terminal and one approved HTTPS source | 72 successful polls in the first 432.8 seconds, with no reported failure or reset |
 | Internal memory during the initial LIVE run | Sampled free heap fell to 10,380 bytes and the largest free block to 9,716 bytes, below the 40 KiB and 24 KiB targets |
+| Subsequent 0.4.2 LIVE run, 21 polls over 121.83 s | Minimum post-poll free heap 52,696 bytes and largest block 38,900 bytes. The lifetime minimum including TLS activity was 2,792 bytes free. |
 
-These measurements cover the specified board and workload. Full-duration endurance, power headroom and physical touch-to-visible latency still require qualification.
+The 0.4.3 RC2 endurance trial stopped after intermittent loss of the picture. The same verified RC2 firmware showed both a dark backlit panel and a normal Projects view. The Pi also reported undervoltage. The cause of the display failure remains undetermined. Neither interrupted interval counts towards endurance. Verify power and repeat the optical checks before restarting qualification. Physical touch-to-visible latency remains open.

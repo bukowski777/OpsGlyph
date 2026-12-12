@@ -127,7 +127,12 @@ void fetch(const DeviceConfig& config, String& etag,
     request_started_ms = millis();
     const auto status = request.GET();
     if (status == HTTP_CODE_NOT_MODIFIED) {
-      event.kind = PollEventKind::not_modified;
+      if (!etag.isEmpty() && request.header("ETag") == etag) {
+        event.kind = PollEventKind::not_modified;
+      } else {
+        etag = "";
+        event.kind = PollEventKind::response_rejected;
+      }
     } else if (status == HTTP_CODE_OK) {
       body_ready = millis() - request_started_ms < kRequestDeadlineMs &&
                    readBoundedBody(request, body, size, request_started_ms);
@@ -149,6 +154,8 @@ void fetch(const DeviceConfig& config, String& etag,
       if (response_etag.length() <= 256 && response_etag.indexOf('\r') < 0 &&
           response_etag.indexOf('\n') < 0) {
         etag = std::move(response_etag);
+      } else {
+        etag = "";
       }
       const auto request_ms = millis() - request_started_ms + 1U;
       event.project_age_s = project_age_at_receipt(event.project_age_s, request_ms);
@@ -231,6 +238,15 @@ void DevicePoller::run() {
     const auto delay_ms = connected ? kPollMs : backoff_ms;
     backoff_ms = connected ? kPollMs : std::min(backoff_ms * 2, kMaximumBackoffMs);
     vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    if (event.kind == PollEventKind::updated) {
+      // The one-slot handoff can lose an unread 200. Request a full body until it is taken.
+      bool delivered = false;
+      if (xSemaphoreTake(latest_mutex_, portMAX_DELAY) == pdTRUE) {
+        delivered = !has_latest_;
+        xSemaphoreGive(latest_mutex_);
+      }
+      if (!delivered) etag = "";
+    }
   }
 }
 

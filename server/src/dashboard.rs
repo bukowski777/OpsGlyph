@@ -137,13 +137,8 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn project_sources(&self) -> Result<Vec<crate::projects::Source>, RouteError> {
-        project_sources(&self.feed).map_err(|_| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Project source catalogue is unavailable.",
-            )
-        })
+    pub(super) fn project_sources(&self) -> Vec<crate::projects::Source> {
+        project_sources(&self.feed)
     }
 
     pub(super) async fn database<T: Send + 'static>(
@@ -171,13 +166,13 @@ impl Dashboard {
     }
 }
 
-fn project_sources(feed: &Feed) -> DatabaseResult<Vec<crate::projects::Source>> {
+fn project_sources(feed: &Feed) -> Vec<crate::projects::Source> {
     let mut sources = match feed {
         Feed::Demo(_) => Vec::new(),
         Feed::Live(live) => live.project_sources(),
     };
     sources.sort_by(|left, right| left.id.cmp(&right.id));
-    Ok(sources)
+    sources
 }
 
 pub(super) fn router(
@@ -201,7 +196,7 @@ pub(super) fn router(
     )?;
     crate::history::initialize(&database)?;
     crate::sources::initialize(&database)?;
-    crate::projects::initialize(&database, &project_sources(&feed)?)?;
+    crate::projects::initialize(&database, &project_sources(&feed))?;
     let current_layout = Mutex::new(Layout::load(&database)?);
     let dashboard = Arc::new(Dashboard {
         access,

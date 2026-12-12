@@ -233,6 +233,86 @@ async fn deleting_and_recreating_a_failing_source_records_two_distinct_incidents
 }
 
 #[tokio::test]
+async fn resuming_a_paused_source_keeps_its_open_incident_until_verified_recovery() {
+    let (failed, _) = mock_http(503).await;
+    let (healthy, _) = mock_http(204).await;
+    let directory = temp("source-resume");
+    fs::create_dir(&directory).unwrap();
+    let database = directory.join("dashboard.sqlite3");
+    let path = directory.join("sources.json");
+    let settings = Some((database.as_path(), DashboardAccess::Loopback, false));
+    let mut definition = source(failed, "web");
+    definition["interval_s"] = json!(1);
+    fs::write(&path, json!({"http": [definition]}).to_string()).unwrap();
+
+    async fn wait_for(app: &axum::Router, health: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snapshot = json_body(
+                    app.clone()
+                        .oneshot(request(
+                            Method::GET,
+                            "/api/v1/dashboard/snapshot",
+                            Value::Null,
+                            None,
+                        ))
+                        .await
+                        .unwrap(),
+                )
+                .await;
+                if snapshot["summary"]["health"] == health {
+                    break snapshot;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let (_, app) = live_routers(&path, settings).unwrap();
+    let app = app.unwrap();
+    let original = wait_for(&app, "critical").await["incidents"][0].clone();
+    drop(app);
+
+    config(&path, &[healthy]);
+    let (_, app) = live_routers(&path, settings).unwrap();
+    let app = app.unwrap();
+    assert_eq!(wait_for(&app, "unknown").await["targets"], json!([]));
+    let mut replacement = source(healthy, "web");
+    replacement["interval_s"] = json!(1);
+    let response = app
+        .clone()
+        .oneshot(request(
+            Method::PATCH,
+            "/api/v1/admin/sources/web",
+            replacement,
+            Some(&intent(&app).await),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let resumed = wait_for(&app, "critical").await;
+    assert_eq!(resumed["incidents"][0], original);
+    assert!(resumed["targets"][0]["metrics"]["last_success_at"].is_string());
+    assert_eq!(wait_for(&app, "ok").await["summary"]["open_incidents"], 0);
+    let records = json_body(
+        app.oneshot(request(
+            Method::GET,
+            "/api/v1/admin/incidents",
+            Value::Null,
+            None,
+        ))
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(records.as_array().unwrap().len(), 1);
+    assert_eq!(records[0]["id"], original["id"]);
+    assert_eq!(records[0]["resolution_reason"], "recovered");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
 async fn approved_source_is_persisted_and_can_be_tested() {
     let (address, hits) = mock_http(204).await;
     let directory = temp("sources-approved");

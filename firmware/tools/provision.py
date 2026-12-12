@@ -34,8 +34,9 @@ class Config:
     ntp_server: str
 
 
-def _encoded(value, name, maximum, allow_empty=False):
-    if "\x00" in value or any(ord(character) < 32 and character not in "\r\n" for character in value):
+def _encoded(value, name, maximum, allow_empty=False, multiline=False):
+    allowed = "\r\n" if multiline else ""
+    if any((ord(char) < 32 or ord(char) == 127) and char not in allowed for char in value):
         raise ValueError(f"{name} contains invalid control characters")
     encoded = value.encode("utf-8")
     if (not encoded and not allow_empty) or len(encoded) > maximum:
@@ -78,7 +79,7 @@ def encode_config(config):
         _encoded(config.ssid, "SSID", 32),
         _encoded(config.wifi_password, "Wi-Fi password", 64, allow_empty=True),
         _encoded(config.endpoint, "HTTPS endpoint", 256),
-        _encoded(config.ca_pem.strip(), "CA PEM", 4_096),
+        _encoded(config.ca_pem.strip(), "CA PEM", 4_096, multiline=True),
         _encoded(config.device_id, "device ID", 64),
         _encoded(config.device_token, "device token", 256),
         _encoded(config.ntp_server, "NTP server", 64),

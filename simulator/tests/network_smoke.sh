@@ -73,10 +73,14 @@ with socket.socket() as listener:
     listener.listen(1)
     listener.settimeout(4)
     print(listener.getsockname()[1])
-    peer, _ = listener.accept()
-    with context.wrap_socket(peer, server_side=True) as tls:
-        tls.recv(4096)
-        sleep(2)
+    for headers in (b'ETag: "unsolicited"\r\n', b'ETag: "wrong"\r\n', b'', None):
+        peer, _ = listener.accept()
+        with context.wrap_socket(peer, server_side=True) as tls:
+            tls.recv(4096)
+            if headers is None:
+                sleep(2)
+            else:
+                tls.sendall(b'HTTP/1.1 304 Not Modified\r\n' + headers + b'Connection: close\r\n\r\n')
 PY
 stall_pid=$!
 wait_for_line "$temporary/stall.log" '^[0-9][0-9]*$'

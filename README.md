@@ -62,11 +62,16 @@ Choose the [Home Assistant app](docs/home-assistant.md) or the [native Linux ARM
 ./scripts/check server
 ./scripts/build simulator
 ctest --test-dir .build/simulator --output-on-failure
+simulator/tests/network_smoke.sh .build/rust-target/release/opsglyph-server \
+  .build/simulator/opsglyph-simulator .build/simulator/http-client-test \
+  scripts/demo-tls contracts/v1/fixtures
 uv run --with 'jsonschema[format]==4.26.0' python contracts/validate.py
 ./scripts/build firmware
 ```
 
 The [GitHub workflows](.github/workflows/) run the server, simulator and firmware checks for the paths they cover. The simulator tests the shared model and renders the 480 × 320 views without a display. The firmware build produces a binary for the classic 4 MB ESP32.
+
+The local network smoke test uses temporary loopback listeners and test certificates to check revalidation, rejection of invalid replies and recovery after a disconnect. The combined `./scripts/check` also runs this test.
 
 ## License
 

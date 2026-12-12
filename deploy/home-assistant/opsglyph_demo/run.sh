@@ -97,21 +97,23 @@ if [ "$(id -u)" = 0 ]; then
 fi
 chmod 0700 "$data_dir"
 
-set -- $(cat "$runtime_file")
-mode=$1
-device_address=$2
+IFS=' ' read -r mode device_address extra < "$runtime_file"
+[ -z "$extra" ] || exit 2
 if [ "$mode" = device ]; then
+    private_ipv4 "$device_address" || exit 2
     tls_dir=$device_tls_dir/current
     device_bind="$device_address:8443"
     ca_base64=$(openssl base64 -A -in "$tls_dir/ca.pem")
     printf 'OpsGlyph LAN device listener: https://%s:8443 (paired access only).\n' "$device_address"
     printf 'OPSGLYPH_DEVICE_CA_PEM_BASE64=%s\n' "$ca_base64"
-else
+elif [ "$mode" = loopback ] && [ "$device_address" = 127.0.0.1 ]; then
     tls_dir=$demo_tls_dir
     rm -f -- "$tls_dir/ca.key" "$tls_dir/ca.pem" "$tls_dir/ca.srl" \
         "$tls_dir/server.csr" "$tls_dir/server.key" "$tls_dir/server.pem"
     /usr/local/bin/demo-tls "$tls_dir"
     device_bind=127.0.0.1:8443
+else
+    exit 2
 fi
 
 dashboard_bind=0.0.0.0:8099

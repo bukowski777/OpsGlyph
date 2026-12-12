@@ -777,6 +777,10 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
 
     auto reordered_portfolio = portfolio;
     std::swap(reordered_portfolio.projects[0], reordered_portfolio.projects[1]);
+    scene.show_snapshot(reordered_portfolio, project_replay);
+    require(visible_label(root, "Sky API") && visible_label(root, "200 / 73 ms"),
+            "Reordering projects without a revision change switched the active project");
+    scene.show_snapshot(portfolio, project_replay);
     std::strcpy(reordered_portfolio.generation.data(), "demo-projects-reordered");
     scene.show_snapshot(reordered_portfolio, project_replay);
     rendered("Sky API");
@@ -831,6 +835,12 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     scene.show_snapshot(portfolio, {false, false, 1, true, false, 1});
     require(!visible_label(root, "Run passed"), "An offline run was shown as current");
     rendered("Unknown");
+
+    auto replaced = portfolio;
+    std::strcpy(replaced.projects[1].id.data(), "demo-replacement");
+    scene.show_snapshot(replaced, project_replay);
+    rendered("Projects");
+    require(!visible_label(root, "Infra"), "A replacement project inherited the removed project's focus");
 
     auto no_projects = portfolio;
     no_projects.project_count = 0;
@@ -931,12 +941,14 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     rendered("No incidents in last snapshot");
     auto empty = single_project;
     empty.projects[0] = {};
+    empty.projects[0].id = single_project.projects[0].id;
     empty.projects[0].details.available = true;
     std::strcpy(empty.projects[0].name.data(), "DEMO unconfigured");
     scene.show_snapshot(empty, project_replay);
     rendered("No sources assigned");
     save("unconfigured-events");
 
+    tap_label("< Projects");
     scene.show_snapshot(portfolio, project_replay);
     tap_label("Sky API");
     scene.select_view(View::infra);
@@ -1088,6 +1100,7 @@ int main(int argc, char** argv) {
                     const bool was_online = state.online();
                     if (result->kind == opsglyph::HttpResultKind::updated &&
                         state.accept(result->body, result->received_ms, result->project_age_s)) {
+                        poller.acknowledge(result->etag);
                         std::cout << "network: " << (ever_connected && !was_online ? "reconnected" : "connected")
                                   << " snapshot sequence " << state.snapshot().sequence << '\n';
                         ever_connected = true;

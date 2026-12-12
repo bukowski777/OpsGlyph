@@ -21,6 +21,7 @@ const state = {
   saved: null,
   draft: [],
   snapshot: null,
+  snapshotEtag: null,
   snapshotError: false,
   layoutLoading: true,
   layoutSaving: false,
@@ -133,6 +134,9 @@ function renderHealth(snapshot) {
   card.append(reading);
 
   if (host?.metrics) {
+    if (state.snapshotError || host.freshness !== "fresh" || host.health === "unknown") {
+      card.append(element("small", "card-footer", `${t("Last reading")} · ${dateLabel(host.observed_at, true)}`));
+    }
     const metrics = element("div", "metric-strip");
     [
       ["CPU", host.metrics.cpu_pct, "%"],
@@ -184,8 +188,11 @@ function renderSources(snapshot) {
 function renderLatency(snapshot) {
   const target = snapshot?.targets?.find((item) => item.kind === "http" || item.name === "Web API");
   const latency = target?.metrics?.latency_ms;
-  const status = !snapshot ? t("No data") : latency == null ? t(target?.health === "critical" ? "Timed out" : "Unavailable") : `${latency} ms`;
-  const card = cardShell("latency", status, target?.health || "unknown");
+  const current = !state.snapshotError && target?.freshness === "fresh" && target.health !== "unknown";
+  const failed = current && ["critical", "warning"].includes(target.health);
+  const status = latency == null ? t(failed ? "Check failed" : "Unavailable") : `${latency} ms`;
+  const badge = !target ? t("No data") : current ? status : t("Last reading");
+  const card = cardShell("latency", badge, current ? target.health : "unknown");
   if (!snapshot || !target) {
     card.append(noData(t("Waiting for Web API"), t("Latency will appear when an HTTP target is present.")));
     return card;
@@ -216,7 +223,7 @@ function renderLatency(snapshot) {
   }
 
   const footer = element("div", "card-footer");
-  const freshness = state.snapshotError ? dateLabel(target.observed_at, true) : t(text(target.freshness, "unknown"));
+  const freshness = current ? t("fresh") : dateLabel(target.observed_at, true);
   footer.append(element("span", "", text(target.name)), element("strong", "", freshness));
   card.append(footer);
   return card;
@@ -225,20 +232,27 @@ function renderLatency(snapshot) {
 function renderIncidents(snapshot) {
   const count = snapshot?.summary?.open_incidents;
   const incidents = Array.isArray(snapshot?.incidents) ? snapshot.incidents : [];
-  const severity = incidents.some((incident) => incident.severity === "critical") ? "critical" : snapshot ? "ok" : "unknown";
-  const card = cardShell("incidents", snapshot ? `${text(count, "—")} ${t("open")}` : t("No data"), severity);
+  const confirmed = incidents.filter(incident => !state.snapshotError && snapshot.targets.some(target =>
+    target.id === incident.target_id && target.freshness === "fresh" &&
+    (target.health === "critical" || (target.health === "warning" && incident.severity === "warning"))));
+  const complete = snapshot?.summary?.total > 0 && snapshot.summary.fresh === snapshot.summary.total;
+  const historical = state.snapshotError || (count > 0 ? confirmed.length < count : !complete);
+  const severity = confirmed.some(incident => incident.severity === "critical") ? "critical"
+    : confirmed.length ? "warning" : count === 0 && !historical ? "ok" : "unknown";
+  const status = historical ? t("Last reading") : `${text(count, "—")} ${t("open")}`;
+  const card = cardShell("incidents", snapshot ? status : t("No data"), severity);
   if (!snapshot) {
     card.append(noData(t("Waiting for incidents"), t("Incident state will appear with the first snapshot.")));
     return card;
   }
 
   const reading = element("div", "primary-reading");
-  const label = state.snapshotError ? "open at last reading" : count === 1 ? "open incident" : "open incidents";
+  const label = historical ? "open at last reading" : count === 1 ? "open incident" : "open incidents";
   reading.append(element("strong", "", text(count, "—")), element("span", "", t(label)));
   card.append(reading);
 
   if (!incidents.length) {
-    if (state.snapshotError) {
+    if (historical) {
       card.append(noData(t("Current incident state unknown"), t("Waiting for data")));
     } else {
       card.append(noData(t("No open incidents"), t("This snapshot contains no incident reports.")));
@@ -250,9 +264,12 @@ function renderIncidents(snapshot) {
   incidents.forEach((incident) => {
     const row = element("li", "incident-row");
     const dot = element("span", "incident-severity");
-    dot.setAttribute("aria-label", t(text(incident.severity, "unknown")));
+    const current = confirmed.includes(incident);
+    dot.dataset.state = current ? incident.severity : "unknown";
+    dot.setAttribute("aria-label", current ? t(text(incident.severity, "unknown")) : t("Earlier report"));
     const copy = element("div", "");
-    copy.append(element("strong", "", text(incident.title)), element("small", "", text(incident.target_id)));
+    const source = current ? text(incident.target_id) : `${t("Earlier report")} · ${text(incident.target_id)}`;
+    copy.append(element("strong", "", text(incident.title)), element("small", "", source));
     row.append(dot, copy, element("span", "incident-time", dateLabel(incident.opened_at)));
     list.append(row);
   });
@@ -433,7 +450,7 @@ async function requestJson(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   try {
     const response = await fetch(url, { ...options, signal: controller.signal, credentials: "same-origin" });
     const data = response.ok && response.status !== 204 ? await response.json() : null;
-    return { ok: response.ok, status: response.status, data };
+    return { ok: response.ok, status: response.status, data, etag: response.headers.get("ETag") };
   } finally {
     window.clearTimeout(timeout);
     externalSignal?.removeEventListener("abort", abortFromExternal);
@@ -558,16 +575,25 @@ async function pollSnapshot() {
   if (state.stopped) return;
   state.pollController = new AbortController();
   try {
-    const response = await requestJson(SNAPSHOT_ENDPOINT, {
-      signal: state.pollController.signal,
-      headers: { Accept: "application/json" },
-    });
-    if (!response.ok) throw new Error(`${t("Snapshot returned")} ${response.status}`);
-    const snapshot = response.data;
-    if (snapshot?.schema_version !== 1 || !["demo", "live"].includes(snapshot?.mode)) {
-      throw new Error(t("Snapshot is not a supported v1 document"));
+    const headers = { Accept: "application/json" };
+    if (state.snapshotEtag) headers["If-None-Match"] = state.snapshotEtag;
+    const response = await requestJson(SNAPSHOT_ENDPOINT, { signal: state.pollController.signal, headers });
+    if (response.status === 304) {
+      if (!state.snapshotEtag || response.etag !== state.snapshotEtag) {
+        state.snapshotEtag = null;
+        throw new Error(t("Snapshot is not a supported v1 document"));
+      }
+      if (!state.snapshotError) return;
+    } else {
+      if (!response.ok) throw new Error(`${t("Snapshot returned")} ${response.status}`);
+      const snapshot = response.data;
+      if (snapshot?.schema_version !== 1 || !["demo", "live"].includes(snapshot.mode) ||
+          !snapshot.summary || !Array.isArray(snapshot.targets) || !Array.isArray(snapshot.incidents)) {
+        throw new Error(t("Snapshot is not a supported v1 document"));
+      }
+      state.snapshot = snapshot;
+      state.snapshotEtag = response.etag;
     }
-    state.snapshot = snapshot;
     state.snapshotError = false;
     renderSnapshotStatus();
     renderSavedDashboard();

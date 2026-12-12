@@ -22,7 +22,7 @@
         "operationId": "readiness",
         "responses": {
           "200": {
-            "description": "DEMO snapshots are loaded",
+            "description": "The listener is ready. This check does not exercise storage writes or source availability.",
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Readiness"}}}
           }
         }
@@ -37,7 +37,7 @@
         ],
         "responses": {
           "200": {
-            "description": "DEMO or LIVE snapshot, at most 12 KiB, with the selected terminal layout when configured. An ETag change can reflect a new layout or a new snapshot.",
+            "description": "DEMO or LIVE snapshot, at most 12 KiB. A layout change or source expiry can change the ETag while sequence and generated_at stay unchanged.",
             "headers": {
               "ETag": {"$ref": "#/components/headers/ETag"},
               "Cache-Control": {"$ref": "#/components/headers/CacheControl"},
@@ -46,13 +46,15 @@
             "content": {"application/json": {"schema": {"$ref": "snapshot.schema.json"}}}
           },
           "304": {
-            "description": "The cached snapshot is current",
+            "description": "The representation matches the supplied validator. The observation continues to age.",
             "headers": {
               "ETag": {"$ref": "#/components/headers/ETag"},
               "Cache-Control": {"$ref": "#/components/headers/CacheControl"},
               "X-OpsGlyph-Project-Age": {"description": "Elapsed seconds for the grouped observation when present.", "schema": {"type": "integer", "minimum": 0}}
             }
-          }
+          },
+          "401": {"description": "A paired device is required and the supplied credentials are missing or invalid."},
+          "503": {"description": "Storage or snapshot generation is temporarily unavailable."}
         }
       }
     }

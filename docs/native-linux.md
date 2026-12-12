@@ -4,13 +4,14 @@ This target uses Raspberry Pi OS Lite 64-bit and systemd. The Home Assistant OS 
 
 ## Stage and start a release
 
-Use the Linux AArch64 server executable and its recorded SHA-256. A native build on an ARM64 Pi uses the pinned Rust toolchain.
+Use the Linux AArch64 server executable and its recorded SHA-256. For a native build on an ARM64 Pi, start from the intended stable release and use the pinned Rust toolchain. The installer accepts a numeric `MAJOR.MINOR.PATCH` and reserves that version for one binary. Release candidates can share the same package version as the eventual stable release.
 
 ```sh
 ./scripts/build server
 binary=.build/rust-target/release/opsglyph-server
+version=$(awk -F '"' '/^version = "/ {print $2; exit}' server/Cargo.toml)
 sha=$(sha256sum "$binary" | awk '{print $1}')
-sudo sh deploy/linux/install.sh 0.3.0 "$binary" "$sha"
+sudo sh deploy/linux/install.sh "$version" "$binary" "$sha"
 ```
 
 For a distributed binary, use the SHA-256 supplied with the release. Native installation requires root on Linux AArch64. The installer verifies the hash and ELF architecture of the input and of the file selected for activation, including when reusing an existing release. A mismatch leaves the previous selection in place. The installer creates the dedicated account, selects the release under `/opt/opsglyph/current`, preserves an existing unit and keeps application data under `/var/lib/opsglyph`.

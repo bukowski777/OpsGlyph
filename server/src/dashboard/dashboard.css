@@ -538,7 +538,15 @@ h1 {
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  background: var(--muted);
+}
+
+.incident-severity[data-state="critical"] {
   background: var(--red);
+}
+
+.incident-severity[data-state="warning"] {
+  background: var(--amber);
 }
 
 .incident-time {

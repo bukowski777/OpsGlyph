@@ -249,9 +249,7 @@ async fn update(
         .database(move |connection| {
             // Source writes use the same database lock and publish LIVE changes before
             // releasing it, so this catalogue cannot accept a just-removed source.
-            let sources = catalogue
-                .project_sources()
-                .map_err(|_| "project source catalogue is unavailable")?;
+            let sources = catalogue.project_sources();
             let result = save(
                 connection,
                 update.revision,
@@ -281,15 +279,17 @@ async fn update(
 }
 
 async fn list(State(dashboard): State<Arc<Dashboard>>) -> Result<Json<Collection>, RouteError> {
-    let sources = dashboard.project_sources()?;
+    let catalogue = dashboard.clone();
     dashboard
-        .database(|connection| load(connection))
-        .await
-        .map(|(revision, document)| {
-            Json(Collection {
+        .database(move |connection| {
+            // Read both under the same lock as source changes, off the async runtime.
+            let (revision, document) = load(connection)?;
+            Ok(Collection {
                 revision,
                 projects: document.projects,
-                sources,
+                sources: catalogue.project_sources(),
             })
         })
+        .await
+        .map(Json)
 }

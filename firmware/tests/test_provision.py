@@ -109,6 +109,15 @@ class ProvisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             encode_config(config)
 
+    def test_rejects_control_bytes_in_text_fields_before_usb_transfer(self):
+        for field in ("ssid", "wifi_password", "endpoint", "device_id", "device_token", "ntp_server"):
+            for byte in ("\r", "\n", "\x7f"):
+                with self.subTest(field=field, byte=repr(byte)):
+                    config = valid_config()
+                    setattr(config, field, getattr(config, field) + byte)
+                    with self.assertRaises(ValueError):
+                        encode_config(config)
+
 
 if __name__ == "__main__":
     unittest.main()

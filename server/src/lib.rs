@@ -65,19 +65,14 @@ impl Snapshot {
             return Err(format!("invalid DEMO fixture at sequence {sequence}").into());
         }
         fields.insert("generation".to_owned(), json!(generation));
-        Self::encode(&document, generation, sequence)
+        Self::encode(&document, format!("{generation}-{sequence}"))
     }
 
-    fn encode(
-        document: &Value,
-        generation: &str,
-        sequence: u64,
-    ) -> Result<Self, Box<dyn Error + Send + Sync>> {
+    fn encode(document: &Value, etag_key: String) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let body = serde_json::to_vec(document)?;
         if body.len() > SNAPSHOT_LIMIT - LAYOUT_ALLOWANCE {
             return Err("snapshot exceeds 12 KiB envelope budget".into());
         }
-        let etag_key = format!("{generation}-{sequence}");
         Ok(Self {
             body: body.into(),
             etag: format!("\"{etag_key}\"").parse()?,
@@ -268,9 +263,10 @@ async fn device_snapshot(
     }
     match feed {
         Feed::Demo(demo) => response_for_snapshot(demo.snapshot(), layout.as_ref(), request, None),
-        Feed::Live(live) => live.with_snapshot(|snapshot| {
-            response_for_snapshot(snapshot, layout.as_ref(), request, None)
-        }),
+        Feed::Live(live) => match live.snapshot().await {
+            Ok(snapshot) => response_for_snapshot(&snapshot, layout.as_ref(), request, None),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
     }
 }
 

@@ -129,7 +129,19 @@ async function loadSources() {
     throw new Error(sourceText("Source list is invalid"));
   }
   sourceState = value;
+  sourceList.inert = false;
   renderSources();
+}
+
+async function refreshAfterChange(message) {
+  try {
+    await loadSources();
+    setSourceFeedback(message);
+  } catch {
+    // The mutation was confirmed. Don't offer actions on a stale list.
+    sourceList.inert = true;
+    setSourceFeedback("Changes saved. Reload the page to refresh the source list.", true);
+  }
 }
 
 async function saveSourceChange(event) {
@@ -157,10 +169,9 @@ async function saveSourceChange(event) {
     });
     if (!response.ok) throw new Error(response.status === 422 ? sourceText("The destination is invalid or not operator-approved.") : `${sourceText("Change returned")} ${response.status}`);
     resetSourceForm();
-    await loadSources();
-    setSourceFeedback("Source configuration applied.");
+    await refreshAfterChange("Source configuration applied.");
   } catch (error) {
-    setSourceFeedback(`${sourceText("Source was not changed.")} ${error.message}`, true);
+    setSourceFeedback(`${sourceText("Source change not confirmed.")} ${error.message}`, true);
   } finally {
     sourceBusy = false;
     renderSources();
@@ -179,10 +190,9 @@ async function removeSource(id) {
     });
     if (!response.ok) throw new Error(`${sourceText("Remove returned")} ${response.status}`);
     if (editingSource === id) resetSourceForm();
-    await loadSources();
-    setSourceFeedback("Source removed.");
+    await refreshAfterChange("Source removed.");
   } catch (error) {
-    setSourceFeedback(`${sourceText("Source was not removed.")} ${error.message}`, true);
+    setSourceFeedback(`${sourceText("Source removal not confirmed.")} ${error.message}`, true);
   } finally {
     sourceBusy = false;
     renderSources();

@@ -28,7 +28,7 @@ The build produces `.build/home-assistant/opsglyph-demo-arm64.tar.gz` and its `.
 5. On the Pi 3B, record Home Assistant's RAM and CPU before starting the app and during a representative period with both services active. Watch for Home Assistant restarts or errors. Use the observed headroom to decide whether to enable automatic startup.
 6. To end the trial, use **Stop** in the app controls. Make an app backup before using **Uninstall** if you need to preserve the saved layout.
 
-The standard loopback endpoint rotates its private seven-day DEMO certificate when the app starts. Home Assistant's Ingress mediates access to the web editor and remains restricted to an authenticated `system-admin` forwarded by the trusted Supervisor peer.
+The standard loopback endpoint rotates its private seven-day DEMO certificate when the app starts. The HTTPS health check validates that certificate. Plan a controlled restart before expiry for continuous loopback use. The launcher and health check require a valid runtime mode and address. If startup fails, check the app options and restart through Supervisor. Home Assistant's Ingress mediates access to the web editor and remains restricted to an authenticated `system-admin` forwarded by the trusted Supervisor peer.
 
 Select **Configuration → profile → live**, supply the approved sockets and restart OpsGlyph to add or test the corresponding endpoints from **Sources**. Version 0.4.1 adds optional GitHub Actions collection for Delivery. See [LIVE source configuration](sources.md#home-assistant).
 

@@ -181,7 +181,7 @@ HttpResult HttpSnapshotClient::fetch(std::string_view etag) const {
         result.kind = HttpResultKind::updated;
         result.body = std::move(response.body);
         result.etag = std::move(response.etag);
-    } else if (status == 304) {
+    } else if (status == 304 && !etag.empty() && response.etag == etag) {
         result.kind = HttpResultKind::not_modified;
         result.etag = std::move(response.etag);
     } else {
@@ -225,20 +225,23 @@ std::optional<HttpResult> SnapshotPoller::take_latest() {
     return std::exchange(latest_, std::nullopt);
 }
 
+void SnapshotPoller::acknowledge(std::string etag) {
+    std::lock_guard lock(mutex_);
+    accepted_etag_ = std::move(etag);
+}
+
 void SnapshotPoller::run() {
     std::string etag;
     while (true) {
         auto result = client_.fetch(etag);
-        if (result.kind == HttpResultKind::updated && !result.etag.empty()) {
-            etag = result.etag;
+        std::unique_lock lock(mutex_);
+        // A 304 is only useful for a body that reached the model and decoded successfully.
+        if (result.kind != HttpResultKind::not_modified) accepted_etag_.clear();
+        latest_ = std::move(result);
+        if (wake_.wait_for(lock, interval_, [this] { return stopping_; })) {
+            return;
         }
-        {
-            std::unique_lock lock(mutex_);
-            latest_ = std::move(result); // Capacity one: the UI only needs the newest outcome.
-            if (wake_.wait_for(lock, interval_, [this] { return stopping_; })) {
-                return;
-            }
-        }
+        etag = accepted_etag_;
     }
 }
 

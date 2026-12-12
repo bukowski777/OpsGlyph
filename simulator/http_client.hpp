@@ -46,6 +46,7 @@ public:
     void start();
     void stop();
     std::optional<HttpResult> take_latest();
+    void acknowledge(std::string etag);
 
     SnapshotPoller(const SnapshotPoller&) = delete;
     SnapshotPoller& operator=(const SnapshotPoller&) = delete;
@@ -58,6 +59,7 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     std::optional<HttpResult> latest_;
+    std::string accepted_etag_;
     std::thread worker_;
     bool stopping_ = false;
 };

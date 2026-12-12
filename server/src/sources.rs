@@ -316,7 +316,7 @@ async fn change(
     let revision = stored.revision;
     let updated = dashboard
         .database(move |connection| {
-            live.apply_http(&id, replacement.as_ref().zip(probe), || {
+            live.apply_http(&id, creating, replacement.as_ref().zip(probe), || {
                 save(connection, revision, &id, replacement.as_ref(), creating)
             })
         })

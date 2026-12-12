@@ -841,7 +841,9 @@ void Overview::show(const Snapshot& snapshot, DeliveryStatus delivery) {
     const bool project_identity_boundary = snapshot.generation != snapshot_.generation ||
                                            snapshot.projects_available != snapshot_.projects_available ||
                                            snapshot.projects_revision != snapshot_.projects_revision ||
-                                           snapshot.project_count != snapshot_.project_count;
+                                           snapshot.project_count != snapshot_.project_count ||
+                                           (focused_project_ && snapshot.projects[*focused_project_].id !=
+                                                                    snapshot_.projects[*focused_project_].id);
     bool retained_focus = false;
     if (project_identity_boundary) {
         std::optional<std::size_t> next_focus;

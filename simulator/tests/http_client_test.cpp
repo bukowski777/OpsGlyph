@@ -5,6 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -42,6 +43,38 @@ int main(int argc, char** argv) {
         check(cached.kind == opsglyph::HttpResultKind::not_modified && cached.body.empty(),
               "If-None-Match did not produce an empty 304 result");
 
+        opsglyph::SnapshotPoller poller({url, ca}, std::chrono::milliseconds(50));
+        poller.start();
+        const auto next = [&poller] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (auto result = poller.take_latest()) return std::move(*result);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            throw std::runtime_error("No HTTPS poll result within two seconds");
+        };
+        // Discard the first result as a consumer would after a decode failure.
+        check(next().kind == opsglyph::HttpResultKind::updated, "Missing initial snapshot");
+        const auto retry = next();
+        check(retry.kind == opsglyph::HttpResultKind::updated && opsglyph::parse_snapshot(retry.body, parsed),
+              "The poller requested a 304 for a snapshot the consumer never accepted");
+        poller.acknowledge(retry.etag);
+        // A full request may already be in flight when the consumer acknowledges.
+        bool reused = false;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            const auto response = next();
+            if (response.kind == opsglyph::HttpResultKind::not_modified) {
+                reused = true;
+                break;
+            }
+            check(response.kind == opsglyph::HttpResultKind::updated &&
+                      opsglyph::parse_snapshot(response.body, parsed),
+                  "Invalid response while waiting for cache revalidation");
+            poller.acknowledge(response.etag);
+        }
+        check(reused, "The poller did not reuse the accepted snapshot");
+        poller.stop();
+
         opsglyph::HttpSnapshotClient untrusted({url, wrong_ca, 500, 1'000});
         check(untrusted.fetch({}).kind == opsglyph::HttpResultKind::error,
               "A certificate signed by an untrusted CA was accepted");
@@ -51,6 +84,12 @@ int main(int argc, char** argv) {
               "A certificate with the wrong SAN was accepted");
 
         opsglyph::HttpSnapshotClient timeout({argv[4], ca, 200, 450});
+        check(timeout.fetch({}).kind == opsglyph::HttpResultKind::error,
+              "An unsolicited 304 was accepted");
+        check(timeout.fetch(first.etag).kind == opsglyph::HttpResultKind::error,
+              "A 304 with a different ETag was accepted");
+        check(timeout.fetch(first.etag).kind == opsglyph::HttpResultKind::error,
+              "A 304 without the required ETag was accepted");
         const auto started = std::chrono::steady_clock::now();
         const auto timed_out = timeout.fetch({});
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(

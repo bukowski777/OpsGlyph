@@ -219,6 +219,21 @@ struct Incident {
     opened_at: OffsetDateTime,
 }
 
+fn restore_incidents(journal: &rusqlite::Connection, targets: &mut [Target]) -> LiveResult<()> {
+    for record in history::active(journal)? {
+        if let Some(target) = targets
+            .iter_mut()
+            .find(|target| target.id == record.source_id)
+        {
+            target.incident = Some(Incident {
+                id: Uuid::parse_str(&record.id)?,
+                opened_at: OffsetDateTime::parse(&record.opened_at, &Rfc3339)?,
+            });
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum CollectionStatus {
@@ -356,14 +371,16 @@ impl Target {
         });
     }
 
+    fn expires_at(&self) -> Option<Instant> {
+        self.last
+            .as_ref()
+            .map(|last| last.validated_at + Duration::from_secs(self.ttl_s))
+    }
+
     fn freshness(&self, now: Instant) -> &'static str {
-        match &self.last {
+        match self.expires_at() {
             None => "unavailable",
-            Some(last)
-                if now.duration_since(last.validated_at) >= Duration::from_secs(self.ttl_s) =>
-            {
-                "stale"
-            }
+            Some(deadline) if now >= deadline => "stale",
             Some(_) => "fresh",
         }
     }
@@ -618,13 +635,32 @@ fn project_summary(
     }))
 }
 
-fn encode(targets: &[Target], generation: &str, sequence: u64) -> LiveResult<Snapshot> {
+struct Published {
+    snapshot: Arc<Snapshot>,
+    generated_at: OffsetDateTime,
+    checked_at: Instant,
+    expires_at: Option<Instant>,
+}
+
+fn encode(targets: &[Target], generation: &str, sequence: u64) -> LiveResult<Published> {
+    encode_at(targets, generation, sequence, OffsetDateTime::now_utc())
+}
+
+fn encode_at(
+    targets: &[Target],
+    generation: &str,
+    sequence: u64,
+    generated_at: OffsetDateTime,
+) -> LiveResult<Published> {
     let instant = Instant::now();
     let mut health = Health::Ok;
     let mut fresh = 0;
+    let mut expires_at = None;
     let mut incident_count = 0;
     for target in targets {
-        let current = if target.freshness(instant) == "fresh" {
+        let current = if let Some(deadline) = target.expires_at().filter(|&time| time > instant) {
+            expires_at =
+                Some(expires_at.map_or(deadline, |earliest: Instant| earliest.min(deadline)));
             fresh += 1;
             target.health
         } else {
@@ -668,27 +704,72 @@ fn encode(targets: &[Target], generation: &str, sequence: u64) -> LiveResult<Sna
     };
     let document = json!({
         "schema_version": 1, "generation": generation, "sequence": sequence,
-        "mode": "live", "generated_at": OffsetDateTime::now_utc().format(&Rfc3339)?,
+        "mode": "live", "generated_at": generated_at.format(&Rfc3339)?,
         "summary": {"health": health.label(), "fresh": fresh, "total": targets.len(), "open_incidents": incident_count},
         "targets": visible_targets, "incidents": incidents, "truncated": targets.len() > 8 || incident_count > 5,
     });
-    Snapshot::encode(&document, generation, sequence)
+    // Between publications freshness can only decrease. Expiry changes the validator,
+    // never the observation sequence or timestamp used for the terminal's age.
+    let key = format!("{generation}-{sequence}-fresh-{fresh}");
+    Ok(Published {
+        snapshot: Arc::new(Snapshot::encode(&document, key)?),
+        generated_at,
+        checked_at: instant,
+        expires_at,
+    })
 }
 
 struct Current {
     targets: Vec<Target>,
     journal: Option<rusqlite::Connection>,
     sequence: u64,
-    published_at: Instant,
     project_observation: u64,
     project_observed_at: Instant,
 }
 
 struct WorkerRuntime {
-    snapshot: RwLock<Snapshot>,
+    snapshot: RwLock<Published>,
     current: Mutex<Current>,
     slots: Semaphore,
     generation: String,
+}
+
+impl WorkerRuntime {
+    fn cached(&self) -> Option<Arc<Snapshot>> {
+        let published = self
+            .snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        published
+            .expires_at
+            .is_none_or(|deadline| Instant::now() < deadline)
+            .then(|| published.snapshot.clone())
+    }
+
+    // Only the first reader after a TTL boundary re-encodes the bounded aggregate.
+    // The caller holds the same state lock as publishers and checks again after waiting.
+    fn current_snapshot(&self, current: &Current) -> LiveResult<Arc<Snapshot>> {
+        if let Some(snapshot) = self.cached() {
+            return Ok(snapshot);
+        }
+        let generated_at = self
+            .snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generated_at;
+        let next = encode_at(
+            &current.targets,
+            &self.generation,
+            current.sequence,
+            generated_at,
+        )?;
+        let snapshot = next.snapshot.clone();
+        *self
+            .snapshot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+        Ok(snapshot)
+    }
 }
 
 pub(super) struct Live {
@@ -813,17 +894,7 @@ impl Live {
         if let Some(journal) = &journal {
             journal.busy_timeout(Duration::from_millis(100))?;
             history::initialize(journal)?;
-            for record in history::active(journal)? {
-                if let Some(target) = targets
-                    .iter_mut()
-                    .find(|target| target.id == record.source_id)
-                {
-                    target.incident = Some(Incident {
-                        id: Uuid::parse_str(&record.id)?,
-                        opened_at: OffsetDateTime::parse(&record.opened_at, &Rfc3339)?,
-                    });
-                }
-            }
+            restore_incidents(journal, &mut targets)?;
         }
         let generation = format!("live-{}", Uuid::new_v4().simple());
         let runtime = Arc::new(WorkerRuntime {
@@ -832,7 +903,6 @@ impl Live {
                 targets,
                 journal,
                 sequence: 0,
-                published_at: Instant::now(),
                 project_observation: 0,
                 project_observed_at: Instant::now(),
             }),
@@ -868,13 +938,19 @@ impl Live {
         })
     }
 
-    pub(super) fn with_snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
-        let snapshot = self
-            .runtime
-            .snapshot
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        read(&snapshot)
+    pub(super) async fn snapshot(&self) -> LiveResult<Arc<Snapshot>> {
+        if let Some(snapshot) = self.runtime.cached() {
+            return Ok(snapshot);
+        }
+        let runtime = self.runtime.clone();
+        tokio::task::spawn_blocking(move || {
+            let current = runtime
+                .current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            runtime.current_snapshot(&current)
+        })
+        .await?
     }
 
     pub(super) fn with_projected_snapshot<T>(
@@ -901,8 +977,10 @@ impl Live {
                 )
             })
             .collect::<LiveResult<Vec<_>>>()?;
-        Ok(self
-            .with_snapshot(|snapshot| read(snapshot, projects, current.project_observation, age_s)))
+        let snapshot = self.runtime.current_snapshot(&current)?;
+        let observation = current.project_observation;
+        drop(current);
+        Ok(read(&snapshot, projects, observation, age_s))
     }
 
     pub(super) fn approved_addresses(&self) -> Vec<SocketAddr> {
@@ -951,6 +1029,7 @@ impl Live {
     pub(super) fn apply_http(
         &self,
         id: &str,
+        creating: bool,
         replacement: Option<(&HttpSource, HttpProbe)>,
         save: impl FnOnce() -> LiveResult<bool>,
     ) -> LiveResult<bool> {
@@ -980,7 +1059,12 @@ impl Live {
                 source.interval_s,
                 sequence,
             );
-            target.incident = previous.and_then(|target| target.incident);
+            if let Some(previous) = previous {
+                target.incident = previous.incident;
+            } else if !creating && let Some(journal) = &state.journal {
+                // A paused source has a stored identity but no running target.
+                restore_incidents(journal, std::slice::from_mut(&mut target))?;
+            }
             let position = next
                 .iter()
                 .position(|target| target.kind != "http" || target.id.as_str() > id)
@@ -1007,7 +1091,6 @@ impl Live {
         state.sequence = sequence;
         state.project_observation = project_observation;
         state.project_observed_at = Instant::now();
-        state.published_at = state.project_observed_at;
         *self
             .runtime
             .snapshot
@@ -1040,7 +1123,7 @@ impl Current {
         worker_revision: u64,
         result: Check,
         generation: &str,
-        snapshot: &RwLock<Snapshot>,
+        snapshot: &RwLock<Published>,
     ) -> LiveResult<()> {
         let now = Instant::now();
         let unchanged = matches!(result, Check::Unchanged);
@@ -1064,12 +1147,16 @@ impl Current {
         } else {
             None
         };
+        let published_at = snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .checked_at;
         let publish = !unchanged
             || previous.health != next.health
             || previous.collection != next.collection
             || self.targets.iter().enumerate().any(|(position, target)| {
                 let updated = if position == index { &next } else { target };
-                target.freshness(self.published_at) != updated.freshness(now)
+                target.freshness(published_at) != updated.freshness(now)
             });
         let transition = match (&previous.incident, &next.incident) {
             (None, Some(incident)) => {
@@ -1115,7 +1202,6 @@ impl Current {
         *snapshot
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = encoded;
-        self.published_at = now;
         self.sequence = sequence;
         Ok(())
     }
@@ -1210,7 +1296,6 @@ mod tests {
             targets: vec![target],
             journal: None,
             sequence: 2,
-            published_at: now,
             project_observation: 2,
             project_observed_at: now,
         };
@@ -1418,14 +1503,13 @@ mod tests {
         broken.health = Health::Warning;
         let targets = vec![good, broken];
         let legacy = encode(&targets, "late-test", 1).unwrap();
-        let feed = Live {
+        let feed = Arc::new(Live {
             runtime: Arc::new(WorkerRuntime {
                 snapshot: RwLock::new(legacy),
                 current: Mutex::new(Current {
                     targets,
                     journal: None,
                     sequence: 1,
-                    published_at: start,
                     project_observation: 1,
                     project_observed_at: start,
                 }),
@@ -1435,12 +1519,53 @@ mod tests {
             workers: Mutex::new(Vec::new()),
             approved: HashSet::new(),
             non_http_ids: HashSet::new(),
-        };
+        });
         let document = crate::projects::Document {
             projects: vec![project],
         };
+        let app = crate::device_router(crate::Feed::Live(feed.clone()), None);
+        use axum::body::{Body, to_bytes};
+        use axum::http::{Request, StatusCode, header};
+        use tower::ServiceExt;
+        let get = |etag: &str| {
+            app.clone().oneshot(
+                Request::get("/api/v1/device/snapshot")
+                    .header(header::IF_NONE_MATCH, etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let initial = get("\"none\"").await.unwrap();
+        let tag = initial.headers()[header::ETAG].clone();
+        let initial: Value = serde_json::from_slice(
+            &to_bytes(initial.into_body(), crate::SNAPSHOT_LIMIT)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(initial["summary"]["health"], "critical");
         tokio::time::advance(Duration::from_secs(31)).await;
-        feed.with_projected_snapshot(&document, |_, items, _, age_s| {
+        let expired = get(tag.to_str().unwrap()).await.unwrap();
+        assert_eq!(expired.status(), StatusCode::OK);
+        let changed = expired.headers()[header::ETAG].clone();
+        assert_ne!(tag, changed);
+        let body: Value = serde_json::from_slice(
+            &to_bytes(expired.into_body(), crate::SNAPSHOT_LIMIT)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["summary"]["health"], "warning");
+        assert_eq!(body["summary"]["fresh"], 1);
+        assert_eq!(body["sequence"], initial["sequence"]);
+        assert_eq!(body["generated_at"], initial["generated_at"]);
+        assert_eq!(
+            get(changed.to_str().unwrap()).await.unwrap().status(),
+            StatusCode::NOT_MODIFIED
+        );
+        feed.with_projected_snapshot(&document, |snapshot, items, _, age_s| {
+            let aggregate: Value = serde_json::from_slice(&snapshot.body).unwrap();
+            assert_eq!(aggregate["summary"]["health"], "warning");
             assert_eq!(age_s, 31);
             assert_eq!(items[0]["health"], "warning");
             assert_eq!(items[0]["source"], "Broken endpoint");
@@ -1449,7 +1574,11 @@ mod tests {
         })
         .unwrap();
         tokio::time::advance(Duration::from_secs(59)).await;
-        feed.with_projected_snapshot(&document, |_, items, _, age_s| {
+        feed.with_projected_snapshot(&document, |snapshot, items, _, age_s| {
+            let aggregate: Value = serde_json::from_slice(&snapshot.body).unwrap();
+            assert_eq!(aggregate["summary"]["health"], "unknown");
+            assert_eq!(aggregate["summary"]["fresh"], 0);
+            assert_eq!(aggregate["targets"][0]["freshness"], "stale");
             assert_eq!(age_s, 90);
             assert_eq!(items[0]["health"], "unknown");
             assert_eq!(items[0]["verified_required"], 0);
@@ -1488,7 +1617,6 @@ mod tests {
             targets: vec![target],
             journal: None,
             sequence: 1,
-            published_at: started_at,
             project_observation: 1,
             project_observed_at: started_at,
         };
