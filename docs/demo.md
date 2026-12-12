@@ -1,16 +1,40 @@
 # Run a demo
 
+<p align="center">
+  <img src="evidence/replay.webp" width="480" alt="Desktop DEMO replay. Both sources start healthy. The Web API times out at five seconds and recovers at ten seconds.">
+</p>
+
+<p align="center"><sub>Three frames from the desktop simulator. The replay runs once.</sub></p>
+
 ## Desktop replay
 
-Start the SDL/LVGL simulator with local fixtures. The system overview starts healthy, reports a synthetic incident after five seconds and recovers after ten. Open the sections with the pointer or keyboard. Restart the simulator to repeat the sequence.
+Start from the [simulator prerequisites](../README.md#try-the-simulator). On Ubuntu 24.04, the simulator uses `build-essential`, `cmake`, `libsdl2-dev` and `libcurl4-openssl-dev`. From the repository root, run the local fixtures.
 
 ```sh
 ./scripts/dev simulator
 ```
 
-The fixture path needs no network and displays “Local replay” and “DEMO”. Run `./scripts/dev simulator --capture .build/demo` to exercise the two-project navigation with pointer and keyboard events and save the 480 × 320 frames. Open `multi-pulse.bmp` for the Projects home and `multi-infra.bmp` for Harbor Web's Infra section.
+The system overview starts healthy, reports a synthetic incident after five seconds and recovers after ten. Open the sections with the pointer or Tab and Enter. Restart the simulator to repeat the sequence. Once built, the replay needs no network and displays **Local replay** and **DEMO**.
 
-Compare `infra-attempts.bmp` with `infra-attempts-offline.bmp` to see a first successful check during an incident and the same history after a disconnect. The `infra-attempts-host.bmp` capture shows all 24 checks alongside host metrics.
+For the two-project example in the README, run the headless capture. It exercises pointer and keyboard navigation and writes 480 × 320 frames to `.build/demo`.
+
+```sh
+./scripts/dev simulator --capture .build/demo
+```
+
+| What to inspect | Frame |
+| --- | --- |
+| Healthy, incident and recovery in the replay above | `healthy.bmp`, `incident.bmp`, `recovered.bmp` |
+| Harbor Web above Sky API in Projects | `multi-pulse.bmp` |
+| HTTP 503 with 24 checks and host metrics | `infra-attempts-host.bmp` |
+| First successful response while the incident remains open | `infra-attempts.bmp` |
+| Same history dimmed after a disconnect | `infra-attempts-offline.bmp` |
+
+## Navigate a project
+
+On a terminal receiving project data, tap a row in **Projects** to enter **Overview**. **Infra**, **Delivery** and **Events** stay on that project. Tap the project name to switch projects in the same section, or **&lt; Projects** to return home. **System overview** opens the saved aggregate layout.
+
+The gear opens **Device** even when the server is unreachable. Check link status, snapshot age when available, terminal version, uptime and free memory. **Quiet** halves the selected backlight level while keeping alerts visible. **Back** returns to the same view. The simulator previews the settings and reports free LVGL memory. See [device controls](hardware.md#device-controls) for the ESP32.
 
 ## Replay on the ESP32 bench
 
