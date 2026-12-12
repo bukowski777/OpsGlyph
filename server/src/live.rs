@@ -1,6 +1,6 @@
 use crate::collector::github::{GitHubProbe, GitHubResult};
 use crate::collector::host::HostProbe;
-use crate::collector::{DEFAULT_HTTP_TIMEOUT_S, HttpProbe, ProbeResult};
+use crate::collector::{DEFAULT_HTTP_TIMEOUT_S, HttpProbe, JsonCheck, ProbeResult};
 use crate::{Snapshot, history};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,8 +45,24 @@ pub(super) struct HttpSource {
     pub(super) expected_status: u16,
     #[serde(default = "default_interval")]
     pub(super) interval_s: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) fast_confirmation: bool,
     #[serde(default = "default_timeout")]
     pub(super) timeout_s: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) json_check: Option<JsonCheck>,
+}
+
+impl HttpSource {
+    fn probe(&self) -> LiveResult<HttpProbe> {
+        HttpProbe::with_timeout(
+            &self.url,
+            self.approved_address,
+            self.expected_status,
+            self.timeout_s,
+        )?
+        .with_json_check(self.json_check.clone())
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,7 +130,10 @@ enum Check {
 }
 
 enum Probe {
-    Http(HttpProbe),
+    Http {
+        probe: HttpProbe,
+        fast_confirmation: bool,
+    },
     Host(Arc<Mutex<HostProbe>>),
     GitHub(GitHubProbe),
 }
@@ -122,7 +141,7 @@ enum Probe {
 impl Probe {
     fn kind(&self) -> &'static str {
         match self {
-            Self::Http(_) => "http",
+            Self::Http { .. } => "http",
             Self::Host(_) => "host",
             Self::GitHub(_) => "github",
         }
@@ -130,19 +149,19 @@ impl Probe {
 
     async fn collect(&mut self, interval: Duration) -> (Check, Duration) {
         let next = match self {
-            Self::Http(probe) => {
-                let (result, status) = probe.collect_with_status().await;
-                match result {
-                    ProbeResult::Healthy { latency_ms } => Check::Observed {
-                        verdict: Verdict::Good,
-                        metrics: json!({"latency_ms": latency_ms, "http_status": status}),
-                    },
-                    ProbeResult::Failed => Check::Observed {
-                        verdict: Verdict::Bad,
-                        metrics: json!({"latency_ms": null, "http_status": status}),
-                    },
-                    ProbeResult::Unknown => Check::Unavailable,
+            Self::Http { probe, .. } => {
+                let (result, status, reason) = probe.collect_with_status().await;
+                let (verdict, latency) = match result {
+                    ProbeResult::Healthy { latency_ms } => (Verdict::Good, Some(latency_ms)),
+                    ProbeResult::Failed => (Verdict::Bad, None),
+                    ProbeResult::Unknown if reason.is_some() => (Verdict::Unknown, None),
+                    ProbeResult::Unknown => return (Check::Unavailable, interval),
+                };
+                let mut metrics = json!({"latency_ms": latency, "http_status": status});
+                if let Some(reason) = reason {
+                    metrics["reason"] = json!(reason);
                 }
+                Check::Observed { verdict, metrics }
             }
             Self::Host(probe) => {
                 let probe = probe.clone();
@@ -244,6 +263,12 @@ enum CollectionStatus {
 }
 
 #[derive(Clone)]
+struct HttpAttempts {
+    outcomes: String,
+    latest: Instant,
+}
+
+#[derive(Clone)]
 struct Target {
     id: String,
     name: String,
@@ -257,6 +282,7 @@ struct Target {
     last_success_at: Option<OffsetDateTime>,
     incident: Option<Incident>,
     latency: VecDeque<u16>,
+    attempts: Option<HttpAttempts>,
 }
 
 impl Target {
@@ -280,10 +306,33 @@ impl Target {
             last_success_at: None,
             incident: None,
             latency: VecDeque::new(),
+            attempts: None,
         }
     }
 
     fn accept(&mut self, result: Check, instant: Instant, wall_time: OffsetDateTime) {
+        // A failed collection is an attempt even when it cannot refresh the observation.
+        if self.kind == "http" && !matches!(result, Check::Unchanged) {
+            let attempts = self.attempts.get_or_insert_with(|| HttpAttempts {
+                outcomes: String::with_capacity(HISTORY_LIMIT),
+                latest: instant,
+            });
+            if attempts.outcomes.len() == HISTORY_LIMIT {
+                attempts.outcomes.remove(0);
+            }
+            attempts.outcomes.push(match &result {
+                Check::Observed {
+                    verdict: Verdict::Good,
+                    ..
+                } => 'S',
+                Check::Observed {
+                    verdict: Verdict::Bad,
+                    ..
+                } => 'F',
+                _ => 'U',
+            });
+            attempts.latest = instant;
+        }
         let (verdict, metrics) = match result {
             Check::Observed { verdict, metrics } => {
                 self.collection = CollectionStatus::Current;
@@ -410,6 +459,9 @@ impl Target {
         if self.kind == "http" {
             if let Some(fields) = metrics.as_object_mut() {
                 fields.remove("http_status");
+                if self.collection != CollectionStatus::Current {
+                    fields.remove("reason");
+                }
             }
             let last_success_at = self
                 .last_success_at
@@ -434,7 +486,7 @@ fn project_details(
     age_s: u64,
 ) -> LiveResult<Value> {
     let validity = |target: &Target| {
-        let verified = if target.kind == "github" {
+        let verified = if matches!(target.kind, "github" | "http") {
             target.collection == CollectionStatus::Current
         } else {
             target.health != Health::Unknown
@@ -472,11 +524,26 @@ fn project_details(
             .last_success_at
             .map(|time| time.format(&Rfc3339))
             .transpose()?;
-        json!({
+        let mut detail = json!({
             "id": target.id, "name": target.name, "health": target.health.label(),
             "valid_for_s": validity(target), "status": measurement(target, "http_status"),
             "latency_ms": measurement(target, "latency_ms"), "last_success_at": last_success,
-        })
+        });
+        if target.collection == CollectionStatus::Current
+            && let Some(reason) = target
+                .last
+                .as_ref()
+                .and_then(|last| last.metrics.get("reason"))
+        {
+            detail["reason"] = reason.clone();
+        }
+        if let Some(attempts) = &target.attempts {
+            detail["attempts"] = json!({
+                "outcomes": attempts.outcomes,
+                "age_s": reference.saturating_duration_since(attempts.latest).as_secs().min(86_400),
+            });
+        }
+        detail
     } else {
         Value::Null
     };
@@ -847,17 +914,14 @@ impl Live {
             if !safe_admin_url(&source.url) {
                 return Err("invalid approved HTTP destination".into());
             }
-            let probe = HttpProbe::with_timeout(
-                &source.url,
-                source.approved_address,
-                source.expected_status,
-                source.timeout_s,
-            )
-            .map_err(|_| "invalid approved HTTP destination")?;
+            let probe = source.probe().map_err(|_| "invalid HTTP source")?;
             register(
                 source.id,
                 source.name,
-                Probe::Http(probe),
+                Probe::Http {
+                    probe,
+                    fast_confirmation: source.fast_confirmation,
+                },
                 source.interval_s,
             )?;
         }
@@ -1018,12 +1082,7 @@ impl Live {
         {
             return Err("invalid or unapproved HTTP source".into());
         }
-        HttpProbe::with_timeout(
-            &source.url,
-            source.approved_address,
-            source.expected_status,
-            source.timeout_s,
-        )
+        source.probe()
     }
 
     pub(super) fn apply_http(
@@ -1101,7 +1160,10 @@ impl Live {
         if let Some((source, probe)) = replacement {
             workers.push(spawn_worker(
                 source.id.clone(),
-                Probe::Http(probe),
+                Probe::Http {
+                    probe,
+                    fast_confirmation: source.fast_confirmation,
+                },
                 Duration::from_secs(source.interval_s),
                 Duration::ZERO,
                 sequence,
@@ -1111,8 +1173,28 @@ impl Live {
         Ok(true)
     }
 
-    pub(super) async fn test_http(&self, source: HttpSource) -> LiveResult<ProbeResult> {
-        Ok(self.prepare_http(&source)?.collect().await)
+    pub(super) async fn test_http(
+        &self,
+        source: HttpSource,
+    ) -> LiveResult<(ProbeResult, Option<&'static str>)> {
+        let (result, _, reason) = self.prepare_http(&source)?.collect_with_status().await;
+        Ok((result, reason))
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum NextPoll {
+    Scheduled,
+    ConfirmFailure,
+}
+
+impl NextPoll {
+    fn delay(self, scheduled: Duration, fast_confirmation: bool) -> Duration {
+        if self == Self::ConfirmFailure && fast_confirmation {
+            scheduled.min(Duration::from_secs(5))
+        } else {
+            scheduled
+        }
     }
 }
 
@@ -1124,7 +1206,7 @@ impl Current {
         result: Check,
         generation: &str,
         snapshot: &RwLock<Published>,
-    ) -> LiveResult<()> {
+    ) -> LiveResult<NextPoll> {
         let now = Instant::now();
         let unchanged = matches!(result, Check::Unchanged);
         let wall_time = OffsetDateTime::now_utc();
@@ -1133,11 +1215,15 @@ impl Current {
             .iter()
             .position(|target| target.id == source_id && target.worker_revision == worker_revision)
         else {
-            return Ok(());
+            return Ok(NextPoll::Scheduled);
         };
         let previous = &self.targets[index];
         let mut next = previous.clone();
         next.accept(result, now, wall_time);
+        let confirm = next.kind == "http"
+            && previous.streak >= 0
+            && next.streak == -1
+            && next.incident.is_none();
         let project_observation = if !unchanged || next.last.is_some() {
             Some(
                 self.project_observation
@@ -1195,7 +1281,7 @@ impl Current {
             self.project_observed_at = now;
         }
         if !publish {
-            return Ok(());
+            return Ok(NextPoll::Scheduled);
         }
         let sequence = self.sequence + 1;
         let encoded = encode(&self.targets, generation, sequence)?;
@@ -1203,7 +1289,11 @@ impl Current {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = encoded;
         self.sequence = sequence;
-        Ok(())
+        Ok(if confirm {
+            NextPoll::ConfirmFailure
+        } else {
+            NextPoll::Scheduled
+        })
     }
 }
 
@@ -1248,7 +1338,12 @@ fn spawn_worker(
     revision: u64,
     runtime: Arc<WorkerRuntime>,
 ) -> Worker {
-    let http_id = matches!(probe, Probe::Http(_)).then(|| source_id.clone());
+    let (http_id, fast_confirmation) = match &probe {
+        Probe::Http {
+            fast_confirmation, ..
+        } => (Some(source_id.clone()), *fast_confirmation),
+        _ => (None, false),
+    };
     let task = tokio::spawn(async move {
         sleep(initial_delay).await;
         loop {
@@ -1274,10 +1369,14 @@ fn spawn_worker(
                 )
             })
             .await;
-            if !matches!(update, Ok(Ok(()))) {
-                eprintln!("OpsGlyph could not publish an observation");
-            }
-            sleep(delay).await;
+            let next = match update {
+                Ok(Ok(next)) => next,
+                _ => {
+                    eprintln!("OpsGlyph could not publish an observation");
+                    NextPoll::Scheduled
+                }
+            };
+            sleep(next.delay(delay, fast_confirmation)).await;
         }
     });
     Worker { http_id, task }
@@ -1286,6 +1385,142 @@ fn spawn_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_attempts_follow_checks_independently_of_incidents_and_latency() {
+        let start = Instant::now();
+        let mut target = Target::pending("web".into(), "DEMO web".into(), "http", 15, 0);
+        let wall = OffsetDateTime::now_utc();
+        let details = |target: &Target, at| project_details(&[target], 1, at, 0).unwrap();
+        assert!(details(&target, start)["http"].get("attempts").is_none());
+        let expected = "SSFUFFSSU";
+        for (index, status) in [200, 200, 503, 429, 503, 503, 200, 200, 401]
+            .into_iter()
+            .enumerate()
+        {
+            let result = match status {
+                200 => Check::Observed {
+                    verdict: Verdict::Good,
+                    metrics: json!({"http_status": status, "latency_ms": index}),
+                },
+                503 => Check::Observed {
+                    verdict: Verdict::Bad,
+                    metrics: json!({"http_status": status}),
+                },
+                _ => Check::Unavailable,
+            };
+            let at = start + Duration::from_secs(index as u64 * 15);
+            target.accept(result, at, wall);
+            let detail = details(&target, at + Duration::from_secs(3));
+            assert_eq!(
+                detail["http"]["attempts"],
+                json!({"outcomes": &expected[..=index], "age_s": 3})
+            );
+            if index == 6 {
+                assert_eq!(detail["http"]["health"], "critical");
+                assert_eq!(detail["open_incidents"], 1);
+            }
+        }
+        assert_eq!(target.latency, [0, 1, 6, 7]);
+        let later = start + Duration::from_secs(132);
+        assert_eq!(details(&target, later)["http"]["attempts"]["age_s"], 12);
+        assert_eq!(details(&target, later)["http"]["valid_for_s"], 0);
+        assert!(target.as_json(later).unwrap().get("attempts").is_none());
+        for _ in 0..16 {
+            target.accept(Check::RateLimited, later, wall);
+        }
+        assert_eq!(
+            details(&target, later)["http"]["attempts"]["outcomes"],
+            format!("{}{}", &expected[1..], "U".repeat(16))
+        );
+        let expired = later + Duration::from_secs(90_000);
+        assert_eq!(
+            details(&target, expired)["http"]["attempts"]["age_s"],
+            86_400
+        );
+    }
+
+    #[test]
+    fn http_attempts_belong_to_the_selected_source() {
+        let now = Instant::now();
+        let wall = OffsetDateTime::now_utc();
+        let mut a = Target::pending("a".into(), "DEMO A".into(), "http", 15, 0);
+        let mut b = Target::pending("b".into(), "DEMO B".into(), "http", 15, 0);
+        let check = |verdict| Check::Observed {
+            verdict,
+            metrics: json!({}),
+        };
+        a.accept(check(Verdict::Good), now, wall);
+        b.accept(check(Verdict::Bad), now, wall);
+        let details = project_details(&[&a, &b], 2, now, 0).unwrap();
+        assert_eq!(details["http"]["id"], "b");
+        assert_eq!(details["http"]["attempts"]["outcomes"], "F");
+        a.accept(check(Verdict::Unknown), now, wall);
+        b.accept(check(Verdict::Good), now, wall);
+        let details = project_details(&[&a, &b], 2, now, 0).unwrap();
+        assert_eq!(details["http"]["id"], "a");
+        assert_eq!(details["http"]["attempts"]["outcomes"], "SU");
+    }
+
+    #[test]
+    fn fast_confirmation_only_follows_a_new_definitive_failure_outside_an_incident() {
+        use NextPoll::{ConfirmFailure, Scheduled};
+        let target = Target::pending("web".into(), "DEMO web".into(), "http", 60, 2);
+        let snapshot = RwLock::new(encode(std::slice::from_ref(&target), "generation", 0).unwrap());
+        let mut current = Current {
+            targets: vec![target],
+            journal: None,
+            sequence: 0,
+            project_observation: 0,
+            project_observed_at: Instant::now(),
+        };
+        let observed = |verdict| Check::Observed {
+            verdict,
+            metrics: json!({}),
+        };
+        let bad = || observed(Verdict::Bad);
+        let good = || observed(Verdict::Good);
+        assert_eq!(
+            current
+                .apply("web", 1, bad(), "generation", &snapshot)
+                .unwrap(),
+            Scheduled
+        );
+        for (result, expected, incident) in [
+            (bad(), ConfirmFailure, false),
+            (good(), Scheduled, false),
+            (bad(), ConfirmFailure, false),
+            (Check::Unavailable, Scheduled, false),
+            (bad(), ConfirmFailure, false),
+            (observed(Verdict::Unknown), Scheduled, false),
+            (bad(), ConfirmFailure, false),
+            (bad(), Scheduled, true),
+            (bad(), Scheduled, true),
+            (Check::Unavailable, Scheduled, true),
+            (bad(), Scheduled, true),
+            (good(), Scheduled, true),
+            (bad(), Scheduled, true),
+            (good(), Scheduled, true),
+            (good(), Scheduled, false),
+            (bad(), ConfirmFailure, false),
+        ] {
+            let next = current
+                .apply("web", 2, result, "generation", &snapshot)
+                .unwrap();
+            assert_eq!(next, expected);
+            assert_eq!(current.targets[0].incident.is_some(), incident);
+            assert_eq!(current.targets[0].ttl_s, 180);
+        }
+        for seconds in [1, 5, 6, 15, 60, 300] {
+            let interval = Duration::from_secs(seconds);
+            assert_eq!(Scheduled.delay(interval, true), interval);
+            assert_eq!(ConfirmFailure.delay(interval, false), interval);
+            assert_eq!(
+                ConfirmFailure.delay(interval, true),
+                Duration::from_secs(seconds.min(5))
+            );
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_retired_worker_cannot_publish_into_a_reused_source_id() {
@@ -1333,6 +1568,7 @@ mod tests {
                 last_success_at: None,
                 incident: None,
                 latency: VecDeque::new(),
+                attempts: None,
             };
             for _ in 0..2 {
                 target.accept(
@@ -1447,6 +1683,7 @@ mod tests {
             last_success_at: None,
             incident: None,
             latency: VecDeque::new(),
+            attempts: None,
         };
         good.accept(
             Check::Observed {
@@ -1603,6 +1840,7 @@ mod tests {
             last_success_at: None,
             incident: None,
             latency: VecDeque::new(),
+            attempts: None,
         };
         target.accept(
             Check::Observed {

@@ -1060,12 +1060,14 @@ h1 {
 
 .source-fields {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
 .source-fields label {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   color: var(--muted);
   font-size: 0.72rem;
@@ -1076,7 +1078,30 @@ h1 {
   grid-column: 1 / -1;
 }
 
-.source-fields input,
+#source-json-hint,
+#source-confirmation-hint {
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.source-fields .confirmation-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.confirmation-option input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--blue);
+}
+
+.source-fields input:not([type="checkbox"]),
 .source-fields select {
   width: 100%;
   min-width: 0;

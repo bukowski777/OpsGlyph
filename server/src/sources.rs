@@ -1,7 +1,7 @@
 use crate::collector::ProbeResult;
 use crate::dashboard::{Dashboard, RouteError};
 use crate::live::HttpSource;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -35,7 +35,9 @@ pub(super) fn initialize(connection: &Connection) -> DatabaseResult<()> {
             approved_address TEXT NOT NULL,
             expected_status INTEGER NOT NULL,
             interval_s INTEGER NOT NULL,
-            timeout_s INTEGER NOT NULL DEFAULT 3 CHECK (timeout_s BETWEEN 1 AND 30)
+            timeout_s INTEGER NOT NULL DEFAULT 3 CHECK (timeout_s BETWEEN 1 AND 30),
+            json_check TEXT,
+            fast_confirmation INTEGER NOT NULL DEFAULT 0 CHECK (fast_confirmation IN (0, 1))
         ) STRICT;
         CREATE TABLE IF NOT EXISTS http_sources_state (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -46,19 +48,26 @@ pub(super) fn initialize(connection: &Connection) -> DatabaseResult<()> {
         "INSERT OR IGNORE INTO http_sources_state (id, revision) VALUES (1, 0)",
         [],
     )?;
-    let has_timeout = {
+    let columns = {
         let mut statement = connection.prepare("PRAGMA table_info(http_sources)")?;
-        let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
-        let mut found = false;
-        for column in columns {
-            found |= column? == "timeout_s";
-        }
-        found
+        statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?
     };
-    if !has_timeout {
+    if !columns.iter().any(|name| name == "timeout_s") {
         connection.execute(
             "ALTER TABLE http_sources ADD COLUMN timeout_s INTEGER NOT NULL DEFAULT 3
              CHECK (timeout_s BETWEEN 1 AND 30)",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|name| name == "json_check") {
+        connection.execute("ALTER TABLE http_sources ADD COLUMN json_check TEXT", [])?;
+    }
+    if !columns.iter().any(|name| name == "fast_confirmation") {
+        connection.execute(
+            "ALTER TABLE http_sources ADD COLUMN fast_confirmation INTEGER NOT NULL DEFAULT 0
+             CHECK (fast_confirmation IN (0, 1))",
             [],
         )?;
     }
@@ -115,7 +124,8 @@ fn load_stored(connection: &Connection) -> DatabaseResult<Stored> {
         |row| row.get(0),
     )?;
     let mut statement = connection.prepare(
-        "SELECT id, name, url, approved_address, expected_status, interval_s, timeout_s
+        "SELECT id, name, url, approved_address, expected_status, interval_s, timeout_s, json_check,
+                fast_confirmation
          FROM http_sources ORDER BY id",
     )?;
     let rows = statement.query_map([], |row| {
@@ -128,11 +138,23 @@ fn load_stored(connection: &Connection) -> DatabaseResult<Stored> {
             row.get::<_, u16>(4)?,
             row.get::<_, u16>(5)?,
             row.get::<_, u8>(6)?,
+            row.get::<_, Option<String>>(7)?,
+            row.get::<_, bool>(8)?,
         ))
     })?;
     let mut sources = Vec::new();
     for row in rows {
-        let (id, name, url, address, expected_status, interval_s, timeout_s) = row?;
+        let (
+            id,
+            name,
+            url,
+            address,
+            expected_status,
+            interval_s,
+            timeout_s,
+            json_check,
+            fast_confirmation,
+        ) = row?;
         sources.push(HttpSource {
             id,
             name,
@@ -140,7 +162,12 @@ fn load_stored(connection: &Connection) -> DatabaseResult<Stored> {
             approved_address: address.parse()?,
             expected_status,
             interval_s: u64::from(interval_s),
+            fast_confirmation,
             timeout_s: u64::from(timeout_s),
+            json_check: json_check
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
         });
     }
     Ok(Stored { revision, sources })
@@ -186,8 +213,9 @@ fn save(
 fn insert(connection: &Connection, source: &HttpSource) -> DatabaseResult<()> {
     connection.execute(
         "INSERT INTO http_sources
-         (id, name, url, approved_address, expected_status, interval_s, timeout_s)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+         (id, name, url, approved_address, expected_status, interval_s, timeout_s, json_check,
+          fast_confirmation)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             source.id,
             source.name,
@@ -196,6 +224,12 @@ fn insert(connection: &Connection, source: &HttpSource) -> DatabaseResult<()> {
             source.expected_status,
             u16::try_from(source.interval_s)?,
             u8::try_from(source.timeout_s)?,
+            source
+                .json_check
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            source.fast_confirmation,
         ],
     )?;
     Ok(())
@@ -208,6 +242,8 @@ pub(super) fn routes() -> Router<Arc<Dashboard>> {
             "/api/v1/admin/sources/{id}",
             axum::routing::patch(update).delete(remove),
         )
+        // Leave room for escaped JSON field names and values at the URL limit.
+        .layer(DefaultBodyLimit::max(2 * 1024))
         .route("/api/v1/admin/sources/{id}/test", post(test))
 }
 
@@ -346,15 +382,19 @@ async fn test(
         .into_iter()
         .find(|source| source.id == id)
         .ok_or((StatusCode::NOT_FOUND, "HTTP source not found."))?;
-    let result = live.test_http(source).await.map_err(|_| {
+    let (result, reason) = live.test_http(source).await.map_err(|_| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid or unapproved HTTP source.",
         )
     })?;
-    Ok(Json(match result {
+    let mut output = match result {
         ProbeResult::Healthy { latency_ms } => json!({"outcome":"healthy","latency_ms":latency_ms}),
         ProbeResult::Failed => json!({"outcome":"failed"}),
         ProbeResult::Unknown => json!({"outcome":"unknown"}),
-    }))
+    };
+    if let Some(reason) = reason {
+        output["reason"] = json!(reason);
+    }
+    Ok(Json(output))
 }

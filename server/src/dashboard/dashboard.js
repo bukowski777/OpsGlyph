@@ -154,6 +154,17 @@ function renderHealth(snapshot) {
   return card;
 }
 
+function httpReason(reason) {
+  if (reason === "content_mismatch") return t("Content mismatch");
+  if (reason === "content_unavailable") return t("JSON unavailable");
+  return "";
+}
+
+function currentHttpReason(target) {
+  return !state.snapshotError && target?.kind === "http" && target.freshness === "fresh"
+    ? httpReason(target.metrics?.reason) : "";
+}
+
 function renderSources(snapshot) {
   const summary = snapshot?.summary;
   const card = cardShell("sources", snapshot ? `${text(summary?.fresh, "—")} ${t("fresh")}` : t("No data"), summary?.health || "unknown");
@@ -174,7 +185,8 @@ function renderSources(snapshot) {
     const lastSuccess = target.kind === "http"
       ? ` · ${t("last success")} ${target.metrics?.last_success_at ? dateLabel(target.metrics.last_success_at) : t("Never")}`
       : "";
-    copy.append(element("strong", "", text(target.name)), element("small", "", `${text(target.kind)} · ${t("checked")} ${dateLabel(target.observed_at)}${lastSuccess}`));
+    const reason = currentHttpReason(target);
+    copy.append(element("strong", "", text(target.name)), element("small", "", `${reason || text(target.kind)} · ${t("checked")} ${dateLabel(target.observed_at)}${lastSuccess}`));
     const observed = state.snapshotError ? "unknown" : target.freshness || "unknown";
     const freshness = element("span", "freshness", t(observed));
     freshness.dataset.state = observed;
@@ -190,8 +202,9 @@ function renderLatency(snapshot) {
   const latency = target?.metrics?.latency_ms;
   const current = !state.snapshotError && target?.freshness === "fresh" && target.health !== "unknown";
   const failed = current && ["critical", "warning"].includes(target.health);
-  const status = latency == null ? t(failed ? "Check failed" : "Unavailable") : `${latency} ms`;
-  const badge = !target ? t("No data") : current ? status : t("Last reading");
+  const reason = currentHttpReason(target);
+  const status = latency == null ? reason || t(failed ? "Check failed" : "Unavailable") : `${latency} ms`;
+  const badge = !target ? t("No data") : current || reason ? status : t("Last reading");
   const card = cardShell("latency", badge, current ? target.health : "unknown");
   if (!snapshot || !target) {
     card.append(noData(t("Waiting for Web API"), t("Latency will appear when an HTTP target is present.")));

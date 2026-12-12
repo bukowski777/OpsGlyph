@@ -6,7 +6,7 @@ OpsGlyph is a single-tenant monitor for a trusted host and explicitly configured
 |---|---|
 | Terminal to server | HTTPS with a trusted CA and hostname verification. Paired mode requires a device ID and token. The server stores token hashes and checks revocation before returning a cached response. |
 | Administrator to server | The standalone editor binds to loopback. Home Assistant uses the trusted Supervisor peer and administrator group through Ingress. Mutations check the intent token issued with the page. |
-| Server to monitored sources | HTTP collection uses a configured destination and an approved socket with bounded timeouts. Redirects are disabled. The GitHub collector reads its token from a restricted file. |
+| Server to monitored sources | HTTP collection uses a configured destination and an approved socket with bounded timeouts. Redirects are disabled. Optional JSON checks compare at most 8 KiB in memory. The response body stays out of logs, storage and snapshots. SQLite and the admin API include the configured field and expected value. Keep secrets out of both. The GitHub collector reads its token from a restricted file. |
 | Device storage | USB provisioning installs Wi-Fi credentials and trust material. Physical access to unencrypted flash can expose those values. |
 | Build and runtime | The project pins dependencies and workflow actions. The Home Assistant application runs its server as an unprivileged user. |
 

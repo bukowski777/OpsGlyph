@@ -40,6 +40,12 @@ std::string_view text_of(JsonString value) {
     return value.isNull() ? std::string_view{} : std::string_view(value.c_str(), value.size());
 }
 
+HttpReason http_reason_from(std::string_view value) {
+    if (value == "content_mismatch") return HttpReason::content_mismatch;
+    if (value == "content_unavailable") return HttpReason::content_unavailable;
+    return HttpReason::none;
+}
+
 Health health_from(std::string_view value) {
     if (value == "ok") {
         return Health::ok;
@@ -265,6 +271,7 @@ bool read_targets(JsonArrayConst targets, bool truncated, Snapshot& next) {
         if (first_http) {
             next.has_http = true;
             next.http = state;
+            next.http_reason = http_reason_from(text_of(metrics["reason"].as<JsonString>()));
             // Keep the observation readable with a generic label if the source name is unavailable.
             copy_text(target["name"], next.http_name, true);
             read_utc_minute(text_of(metrics["last_success_at"].as<JsonString>()), next.http_last_success_utc);
@@ -404,6 +411,14 @@ bool read_project_details(JsonVariantConst value, ProjectReading& project, Selec
             return false;
         }
         details.http.health = health_from(text_of(http["health"].as<JsonString>()));
+        details.http.reason = http_reason_from(text_of(http["reason"].as<JsonString>()));
+        const auto attempts = http["attempts"];
+        if (!attempts.isUnbound() &&
+            (!copy_text(attempts["outcomes"], details.http.attempts) ||
+             std::string_view(details.http.attempts.data()).find_first_not_of("SFU") != std::string_view::npos ||
+             !read_validity(attempts["age_s"], details.http.latest_attempt_age_s))) {
+            return false;
+        }
         read_utc_minute(text_of(http["last_success_at"].as<JsonString>()), details.http.last_success_utc);
     }
     const auto host = value["host"];

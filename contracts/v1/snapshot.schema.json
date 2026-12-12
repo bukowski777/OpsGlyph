@@ -48,6 +48,7 @@
     "id": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$"},
     "utc": {"type": "string", "format": "date-time", "pattern": "Z$"},
     "health": {"enum": ["ok", "warning", "critical", "unknown", "disabled"]},
+    "httpReason": {"enum": ["content_mismatch", "content_unavailable"]},
     "latency": {"type": "integer", "minimum": 0, "maximum": 65535},
     "percent": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
     "project": {
@@ -92,6 +93,16 @@
           "properties": {
             "health": {"$ref": "#/$defs/health"},
             "status": {"type": ["integer", "null"], "minimum": 100, "maximum": 999},
+            "reason": {"$ref": "#/$defs/httpReason"},
+            "attempts": {
+              "description": "Scheduled HTTP checks for this source, oldest first. S means success, F failure and U unknown. Omitted before the first check. Add the project observation age to age_s for the latest attempt. 86400 means at least one day.",
+              "type": "object",
+              "required": ["outcomes", "age_s"],
+              "properties": {
+                "outcomes": {"type": "string", "minLength": 1, "maxLength": 24, "not": {"pattern": "[^SFU]"}},
+                "age_s": {"type": "integer", "minimum": 0, "maximum": 86400}
+              }
+            },
             "latency_ms": {"anyOf": [{"$ref": "#/$defs/latency"}, {"type": "null"}]},
             "last_success_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]}
           }
@@ -149,6 +160,7 @@
         "metrics": {
           "type": "object",
           "properties": {
+            "reason": {"$ref": "#/$defs/httpReason"},
             "latency_ms": {"anyOf": [{"$ref": "#/$defs/latency"}, {"type": "null"}]},
             "last_success_at": {"anyOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]},
             "cpu_pct": {"$ref": "#/$defs/percent"},

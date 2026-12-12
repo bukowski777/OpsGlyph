@@ -73,9 +73,39 @@ bool current_snapshot(DeliveryStatus delivery) {
     return delivery.has_snapshot && (delivery.local_replay || (delivery.online && !delivery.stale));
 }
 
+const char* http_reason(HttpReason reason, Health health) {
+    if (reason == HttpReason::content_mismatch && (health == Health::critical || health == Health::warning)) {
+        return "Content mismatch";
+    }
+    if (reason == HttpReason::content_unavailable && health == Health::unknown) return "JSON unavailable";
+    return nullptr;
+}
+
 bool current_project_data(DeliveryStatus delivery, std::uint32_t valid_for_s) {
     return delivery.has_snapshot && (delivery.online || delivery.local_replay) &&
            delivery.project_age_seconds < valid_for_s;
+}
+
+void show_attempt_summary(lv_obj_t* label, const ProjectHttp& http, std::uint64_t project_age) {
+    const std::string_view outcomes(http.attempts.data());
+    const auto count = static_cast<unsigned>(outcomes.size());
+    const auto successes = static_cast<unsigned>(std::count(outcomes.begin(), outcomes.end(), 'S'));
+    const auto failures = static_cast<unsigned>(std::count(outcomes.begin(), outcomes.end(), 'F'));
+    char age[24] = "Age unknown";
+    if (project_age < unknown_project_age_s) {
+        const auto seconds = static_cast<unsigned>(project_age + http.latest_attempt_age_s);
+        if (seconds >= 86'400) {
+            std::snprintf(age, sizeof(age), "Last 1d+ ago");
+        } else {
+            const auto unit = seconds >= 3600 ? 3600U : seconds >= 60 ? 60U : 1U;
+            const char suffix = unit == 3600 ? 'h' : unit == 60 ? 'm' : 's';
+            std::snprintf(age, sizeof(age), "Last %u%c ago", seconds / unit, suffix);
+        }
+    }
+    char summary[112];
+    std::snprintf(summary, sizeof(summary), "%u check%s   %u OK   %u failed   %u unknown   /   %s",
+                  count, count == 1 ? "" : "s", successes, failures, count - successes - failures, age);
+    if (std::strcmp(lv_label_get_text(label), summary) != 0) lv_label_set_text(label, summary);
 }
 
 Tone project_tone(const ProjectReading& project, DeliveryStatus delivery) {
@@ -335,6 +365,7 @@ void Overview::create_project_views(lv_obj_t* root) {
         truncate(row.health, 126);
     }
 
+    lv_obj_add_event_cb(project_rows_[0].button, draw_http_attempts, LV_EVENT_DRAW_MAIN, this);
     system_entry_ = button(project_list_, margin, 178, 456, 34, open_project_view);
     label(system_entry_, 14, 8, "System overview", &lv_font_montserrat_14);
 }
@@ -455,20 +486,62 @@ void Overview::show_projects() {
     }
 }
 
+void Overview::draw_http_attempts(lv_event_t* event) {
+    const auto& ui = *static_cast<Overview*>(lv_event_get_user_data(event));
+    if (!ui.focused_project_ || ui.project_selector_open_ || ui.selected_ != View::infra) return;
+    const auto& details = ui.snapshot_.projects[*ui.focused_project_].details;
+    const std::string_view outcomes(details.http.attempts.data());
+    if (outcomes.empty()) return;
+
+    // Draw in the existing HTTP row. Empty slots on the left are not unknown checks.
+    lv_area_t row;
+    lv_obj_get_coords(lv_event_get_target_obj(event), &row);
+    const bool compact = details.host.source.present();
+    const auto middle = row.y2 - (compact ? 12 : 19);
+    auto* layer = lv_event_get_layer(event);
+    lv_draw_rect_dsc_t rect;
+    lv_draw_rect_dsc_init(&rect);
+    rect.bg_opa = current_project_data(ui.delivery_, details.http.source.valid_for_s) ? LV_OPA_COVER : LV_OPA_70;
+    constexpr int pitch = 18;
+    const auto left = row.x1 + (lv_area_get_width(&row) - static_cast<int>(max_history_points) * pitch) / 2;
+    const auto padding = max_history_points - outcomes.size();
+    for (std::size_t i = 0; i < max_history_points; ++i) {
+        const auto x = left + static_cast<int>(i) * pitch + pitch / 2;
+        const auto draw = [&](int width, int height, std::uint32_t color, int radius = 2) {
+            rect.radius = radius;
+            rect.bg_color = lv_color_hex(color);
+            const lv_area_t slot{x - width / 2, middle - height / 2, x + width / 2 - 1, middle + height / 2 - 1};
+            lv_draw_rect(layer, &rect, &slot);
+        };
+        switch (i < padding ? ' ' : outcomes[i - padding]) {
+            case 'S': draw(10, compact ? 12 : 20, healthy); break;
+            case 'F': draw(14, 6, incident); break;
+            case 'U': draw(8, 8, unknown, LV_RADIUS_CIRCLE); break;
+            default: draw(14, 2, border); break;
+        }
+    }
+}
+
 void Overview::show_project_screen() {
+    const auto& project = snapshot_.projects[*focused_project_];
+    const bool history = selected_ == View::infra && project.details.http.attempts.front();
+    const bool compact = history && project.details.host.source.present();
     std::size_t count = 0;
-    int next_y = 40;
-    lv_label_set_text_static(project_footer_, "");
+    int next_y = compact ? 34 : 40;
+    lv_obj_set_y(project_footer_, history ? (compact ? 101 : 134) : 148);
+    if (history) show_attempt_summary(project_footer_, project.details.http, delivery_.project_age_seconds);
+    else lv_label_set_text_static(project_footer_, "");
     const auto add_row = [&](const char* name, const char* detail, const char* result, std::uint32_t color,
                              ProjectGlyph glyph, bool hero = false, std::size_t index = max_projects) {
         if (count == project_rows_.size()) return;
+        const bool strip = history && count == 0;
         auto& row = project_rows_[count++];
-        const auto height = hero ? 76 : 52;
+        const auto height = strip ? (compact ? 65 : 86) : (hero ? 76 : 52);
         row.project_index = index;
         lv_obj_set_hidden(row.button, false);
         lv_obj_set_y(row.button, next_y);
         lv_obj_set_height(row.button, height);
-        next_y += height + 8;
+        next_y += height + (strip ? 21 : 8);
         lv_obj_set_clickable(row.button, index != max_projects);
         if (index == max_projects) lv_obj_add_state(row.button, LV_STATE_DISABLED);
         else lv_obj_remove_state(row.button, LV_STATE_DISABLED);
@@ -476,12 +549,12 @@ void Overview::show_project_screen() {
         set_project_glyph(row.glyph, glyph);
         lv_obj_set_style_line_color(row.glyph, lv_color_hex(color), 0);
 
-        lv_obj_set_pos(row.name, 53, hero ? 8 : 5);
+        lv_obj_set_pos(row.name, 53, hero ? 8 : (compact && strip ? 3 : 5));
         lv_obj_set_style_text_font(row.name, hero ? &lv_font_montserrat_14 : &lv_font_montserrat_20, 0);
         truncate(row.name, hero ? 184 : 231);
         lv_label_set_text(row.name, name);
 
-        lv_obj_set_pos(row.detail, hero ? 235 : 53, hero ? 8 : 31);
+        lv_obj_set_pos(row.detail, hero ? 235 : 53, hero ? 8 : (compact && strip ? 26 : 31));
         lv_obj_set_style_text_align(row.detail, hero ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
         truncate(row.detail, hero ? 207 : 233);
         lv_label_set_text(row.detail, detail);
@@ -518,7 +591,8 @@ void Overview::show_project_screen() {
             add_row(project.name.data(), "", missing_source(project.details, "No HTTP check"), muted, project.glyph);
             return;
         }
-        const bool current = current_project_data(delivery_, http.source.valid_for_s) && http.health != Health::unknown;
+        const bool fresh = current_project_data(delivery_, http.source.valid_for_s);
+        const bool current = fresh && http.health != Health::unknown;
         const bool responding = current && http.health == Health::ok;
         const auto color = responding ? healthy : !current ? muted
                            : http.health == Health::critical ? incident : attention;
@@ -527,7 +601,9 @@ void Overview::show_project_screen() {
         if (http.last_success_utc.front()) {
             std::snprintf(last_success, sizeof(last_success), "Last success %s UTC", http.last_success_utc.data() + 5);
         }
-        if (current && responding && http.status && http.latency_ms) {
+        if (const auto* reason = http_reason(http.reason, http.health); fresh && reason) {
+            std::snprintf(status, sizeof(status), "%s", reason);
+        } else if (current && responding && http.status && http.latency_ms) {
             std::snprintf(status, sizeof(status), "%u / %u ms", static_cast<unsigned>(*http.status),
                           static_cast<unsigned>(*http.latency_ms));
         } else if (current && http.status) {
@@ -589,7 +665,6 @@ void Overview::show_project_screen() {
         }
     };
 
-    const auto& project = snapshot_.projects[*focused_project_];
     switch (selected_) {
             case View::overview: {
                 lv_label_set_text_static(project_heading_, "Overview");
@@ -961,6 +1036,16 @@ void Overview::show(const Snapshot& snapshot, DeliveryStatus delivery) {
         project_selector_open_ = false;
         if (!retained_focus) system_view_selected_ = false;
     }
+    // The custom strip has no child widgets to invalidate when its data changes.
+    if (focused_project_ && selected_ == View::infra) {
+        const auto& before = snapshot_.projects[*focused_project_].details.http;
+        const auto& after = snapshot.projects[*focused_project_].details.http;
+        if (project_identity_boundary || before.attempts != after.attempts ||
+            current_project_data(delivery_, before.source.valid_for_s) !=
+                current_project_data(delivery, after.source.valid_for_s)) {
+            lv_obj_invalidate(project_rows_[0].button);
+        }
+    }
     snapshot_ = snapshot;
     delivery_ = delivery;
     if (!delivery.has_snapshot) {
@@ -1018,7 +1103,7 @@ void Overview::show_selected() {
     }
     lv_obj_set_pos(project_list_, 0, home ? 45 : 91);
     lv_obj_set_height(project_list_, home ? 218 : 172);
-    lv_obj_set_y(project_footer_, home ? 196 : 148);
+    if (home || selector) lv_obj_set_y(project_footer_, home ? 196 : 148);
     lv_obj_set_hidden(project_list_, !(home || selector || project_visible));
     lv_obj_set_hidden(project_context_, !(home || selector || project_visible));
     lv_obj_set_pos(project_context_, focused ? 374 : 256, focused ? 60 : 57);
@@ -1129,13 +1214,19 @@ void Overview::show_infra(const Snapshot& snapshot) {
         lv_obj_set_width(second, show_http ? card_width : 142);
         lv_label_set_text_static(infra_metric_labels_[0], show_http ? "HTTP check" : "CPU");
         lv_label_set_text_static(infra_metric_labels_[1], show_http ? "Latency" : "RAM");
+        lv_obj_set_style_text_font(infra_values_[0], show_http ? &lv_font_montserrat_20 : &lv_font_montserrat_28, 0);
     }
     if (show_http) {
         lv_label_set_text(infra_name_, snapshot.http_name.front() ? snapshot.http_name.data() : "HTTP source");
         lv_label_set_text_static(infra_state_, source_status(snapshot.http, delivery_));
-        const bool current = current_snapshot(delivery_) && snapshot.http.current();
+        const bool fresh = current_snapshot(delivery_) && snapshot.http.freshness == Freshness::fresh;
+        const bool current = fresh && snapshot.http.current();
         const char* status = "Unknown";
-        if (current) status = snapshot.http.health == Health::ok ? "Responding" : "Check failed";
+        if (const auto* reason = http_reason(snapshot.http_reason, snapshot.http.health); fresh && reason) {
+            status = reason;
+        } else if (current) {
+            status = snapshot.http.health == Health::ok ? "Responding" : "Check failed";
+        }
         lv_label_set_text_static(infra_values_[0], status);
         if (current && snapshot.latency_ms) {
             lv_label_set_text_fmt(infra_values_[1], "%u ms", static_cast<unsigned>(*snapshot.latency_ms));

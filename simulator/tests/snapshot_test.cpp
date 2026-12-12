@@ -123,6 +123,24 @@ int main(int argc, char** argv) {
                   portfolio.projects[1].details.http.status == 503 &&
                   !portfolio.projects[1].details.delivery.source.present(),
               "Per-project observations did not retain their assigned sources");
+        const auto with_attempts = [&](const std::string& value) {
+            return replace(project_views, R"("status": 503)", R"("status": 503, "attempts": )" + value);
+        };
+        const auto full = with_attempts(R"({"outcomes":"SFUSFUSFUSFUSFUSFUSFUSFU","age_s":86400})");
+        const auto& http = portfolio.projects[1].details.http;
+        check(parse_snapshot(full, portfolio) && std::string_view(http.attempts.data()) == "SFUSFUSFUSFUSFUSFUSFUSFU" &&
+                  http.latest_attempt_age_s == 86400 && !portfolio.projects[0].details.http.attempts.front(),
+              "Full HTTP history was lost or assigned to another project");
+        for (const auto* invalid : {
+                 "null", "[]", "{}", R"({"outcomes":"","age_s":0})", R"({"outcomes":"S"})",
+                 R"({"outcomes":"SF?","age_s":1})", R"({"outcomes":"SF\u0000U","age_s":1})",
+                 R"({"outcomes":"SFUSFUSFUSFUSFUSFUSFUSFUS","age_s":1})",
+                 R"({"outcomes":"U","age_s":-1})", R"({"outcomes":"U","age_s":86401})"}) {
+            check(!parse_snapshot(with_attempts(invalid), portfolio) && http.latest_attempt_age_s == 86400,
+                  "Invalid HTTP history accepted or previous snapshot lost");
+        }
+        check(parse_snapshot(project_views, portfolio) && !http.attempts.front() && !http.latest_attempt_age_s,
+              "Legacy snapshot retained an earlier HTTP history");
         const auto invalid_status = replace(project_views, "\"status\": 503", "\"status\": 99");
         const auto duplicate_source = replace(project_views, R"("http": {"id": "demo-harbor-http")",
                                               R"("http": {"id": "demo-sky-http")");

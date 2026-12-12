@@ -21,6 +21,7 @@ inline constexpr std::size_t max_workflow_branch_bytes = 255;
 
 enum class Health { unknown, ok, warning, critical, disabled };
 enum class Freshness : std::uint8_t { unknown, fresh, stale, unavailable };
+enum class HttpReason : std::uint8_t { none, content_mismatch, content_unavailable };
 enum class Mode { demo, live };
 enum class CollectionStatus : std::uint8_t { legacy, pending, current, unavailable, rate_limited };
 enum class HomeBlock : std::uint8_t { health, sources, latency, incidents, delivery };
@@ -55,9 +56,12 @@ struct ProjectSource {
 struct ProjectHttp {
     ProjectSource source;
     Health health = Health::unknown;
+    HttpReason reason = HttpReason::none;
     std::optional<std::uint16_t> status;
     std::optional<std::uint16_t> latency_ms;
     std::array<char, utc_minute_chars + 1> last_success_utc{};
+    std::array<char, max_history_points + 1> attempts{};
+    std::uint32_t latest_attempt_age_s = 0;
 };
 
 struct ProjectHost {
@@ -130,6 +134,7 @@ struct Snapshot {
     std::array<char, utc_minute_chars + 1> http_last_success_utc{};
     std::optional<std::uint16_t> latency_ms;
     SourceState http;
+    HttpReason http_reason = HttpReason::none;
     std::uint32_t stale_after_s = 0;
     std::array<std::uint16_t, max_history_points> latency_history{};
     std::size_t history_count = 0;

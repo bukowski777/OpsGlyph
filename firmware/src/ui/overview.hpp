@@ -49,6 +49,7 @@ private:
     static void device_action(lv_event_t* event);
     void show_device();
     static void open_project_view(lv_event_t* event);
+    static void draw_http_attempts(lv_event_t* event);
     lv_obj_t* button(lv_obj_t* parent, int x, int y, int width, int height, lv_event_cb_t handler);
     void create_project_views(lv_obj_t* root);
     void show_projects();

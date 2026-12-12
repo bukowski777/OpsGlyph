@@ -46,6 +46,12 @@ With rustup and OpenSSL 3 installed, start the dashboard and open [the local edi
 
 Configure one to three projects, select which sources each project requires and arrange the display blocks. DEMO uses local fixtures. To monitor your own services, configure [LIVE sources and pairing](docs/sources.md).
 
+For a health endpoint that can return HTTP 200 during an outage, choose **Sources → Response check** and [check a JSON field](docs/sources.md#check-a-json-field) such as `"ready": true`. Existing sources continue to check the HTTP status alone.
+
+Enable [Fast confirmation](docs/sources.md#fast-confirmation) on an HTTP source to shorten the wait after its first failure to at most five seconds. Healthy checks and recovery keep the configured interval.
+
+Open a project's **Infra** tab to see the [last 24 HTTP checks](docs/sources.md#recent-http-checks), newest on the right. The counts and age refer to the displayed source. A first successful check can appear while an incident is still open.
+
 ## Implementation
 
 - **[Rust service](server/src/)** collects observations, records incident transitions in SQLite and serves a bounded [v1 snapshot](contracts/v1/snapshot.schema.json) over HTTPS. Conditional requests save bandwidth.

@@ -170,6 +170,21 @@
               <label>Expected status<input id="source-status" name="expected_status" type="number" min="200" max="399" value="200" required></label>
               <label>Interval (seconds)<input id="source-interval" name="interval_s" type="number" min="1" max="300" value="15" required></label>
               <label>Timeout (seconds)<input id="source-timeout" name="timeout_s" type="number" min="1" max="30" value="3" required></label>
+              <label class="wide-field">Response check
+                <select id="source-json-type">
+                  <option value="status">HTTP status only</option>
+                  <option value="text">HTTP status + JSON text</option>
+                  <option value="boolean">HTTP status + JSON boolean</option>
+                </select>
+              </label>
+              <label hidden>JSON field<input id="source-json-field" type="text" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="source-json-hint" required disabled></label>
+              <label hidden>Expected text<input id="source-json-text" type="text" maxlength="128" autocomplete="off" spellcheck="false" required disabled></label>
+              <label hidden>Expected value<select id="source-json-boolean" disabled><option>true</option><option>false</option></select></label>
+              <small class="wide-field" id="source-json-hint" hidden>Exact match on a top-level field. Responses up to 8 KiB. Use non-sensitive values only.</small>
+              <div class="wide-field">
+                <label class="confirmation-option"><input id="source-fast-confirmation" name="fast_confirmation" type="checkbox" aria-describedby="source-confirmation-hint">Fast confirmation</label>
+                <small id="source-confirmation-hint">After the first failure, check again in 5 seconds if the usual interval is longer.</small>
+              </div>
             </div>
             <p id="source-feedback" role="status" aria-live="polite"></p>
             <div class="editor-actions">

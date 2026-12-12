@@ -352,6 +352,28 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     require(!visible_label(root, "CPU"), "An HTTP-only project showed host metrics");
     save("infra-http");
 
+    std::string unreadable(probe_only_json);
+    replace_fixture_text(unreadable, R"("summary":{"health":"ok")", R"("summary":{"health":"unknown")");
+    replace_fixture_text(unreadable, R"("health":"ok","required":1,"verified_required":1)",
+                         R"("health":"unknown","required":1,"verified_required":0)");
+    replace_fixture_text(unreadable, R"("kind":"http","health":"ok")", R"("kind":"http","health":"unknown")");
+    replace_fixture_text(unreadable, R"("latency_ms":73)", R"("latency_ms":null,"reason":"content_unavailable")");
+    SnapshotState unreadable_probe;
+    require(unreadable_probe.accept(unreadable, 10'000), "Unverified JSON check was rejected");
+    scene.show_delivery(unreadable_probe, 10'000);
+    const auto check_result_fits = [&](const char* text) {
+        auto* result = rendered(text);
+        lv_obj_update_layout(root);
+        lv_area_t bounds{}, card{};
+        lv_obj_get_coords(result, &bounds);
+        lv_obj_get_coords(lv_obj_get_parent(result), &card);
+        require(bounds.x2 < card.x2, "HTTP reason extends past its card");
+    };
+    check_result_fits("JSON unavailable");
+    save("infra-json-unavailable");
+    scene.show_delivery(unreadable_probe, 71'000);
+    require(!visible_label(root, "JSON unavailable"), "Expired content failure was still current");
+
     scene.show_delivery(probe_only, 71'000);
     rendered("Unknown");
     rendered("Last HTTP success 2026-12-03 12:05 UTC");
@@ -837,6 +859,89 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     save("multi-focus");
     require(!visible_label(root, "200 / 73 ms"), "Infra mixed two projects");
     save("multi-infra");
+    auto recovery = read_fixture(fixtures / "project-views.json");
+    replace_fixture_text(recovery, "09:03:00Z", "09:05:00Z");
+    replace_fixture_text(recovery, R"("status": 503)",
+                         R"("status": 200, "attempts": {"outcomes": "SSFUFFS", "age_s": 4})");
+    Snapshot recovering;
+    require(opsglyph::parse_snapshot(recovery, recovering), "Recovery attempts were rejected");
+    scene.show_snapshot(recovering, project_replay);
+    rendered("Incident");
+    rendered("HTTP 200");
+    const auto* history = "7 checks   3 OK   3 failed   1 unknown   /   Last 4s ago";
+    rendered(history);
+    save("infra-attempts");
+    SnapshotState attempts_clock;
+    attempts_clock.accept_snapshot(recovering, 1'000, 2);
+    require(attempts_clock.confirm_not_modified(), "Revalidation lost the HTTP snapshot");
+    scene.show_delivery(attempts_clock, 44'000);
+    rendered("Unknown");
+    rendered("7 checks   3 OK   3 failed   1 unknown   /   Last 49s ago");
+    require(!visible_label(root, "HTTP 200"), "Expired history restored current health");
+    save("infra-attempts-expired");
+    attempts_clock.mark_offline();
+    scene.show_delivery(attempts_clock, 66'000);
+    rendered("7 checks   3 OK   3 failed   1 unknown   /   Last 1m ago");
+    require(!visible_label(root, "Incident"), "Offline history restored a cached incident");
+    save("infra-attempts-offline");
+    scene.show_snapshot(recovering, {true, false, 0, true, false, opsglyph::unknown_project_age_s});
+    rendered("7 checks   3 OK   3 failed   1 unknown   /   Age unknown");
+    scene.show_snapshot(recovering, {false, false, 86'396, true, false, 86'396});
+    rendered("7 checks   3 OK   3 failed   1 unknown   /   Last 1d+ ago");
+    scene.show_snapshot(recovering, project_replay);
+    tap_label("Harbor Web");
+    tap_label("Sky API");
+    rendered("Sky API check");
+    require(!visible_label(root, history), "HTTP history crossed projects");
+    tap_label("Sky API");
+    tap_label("Harbor Web");
+    rendered(history);
+    scene.show_snapshot(portfolio, project_replay);
+    require(!visible_label(root, history), "Legacy project retained another snapshot's attempts");
+    auto full_history = read_fixture(fixtures / "project-views.json");
+    replace_fixture_text(full_history, R"("status": 503)",
+                         R"("status": 503, "attempts": {"outcomes": "SSFUFFSSUSSSSSFSSUFSFFFF", "age_s": 6})");
+    replace_fixture_text(full_history, R"("total": 1)", R"("total": 2)");
+    replace_fixture_text(full_history, R"("fresh": 1)", R"("fresh": 2)");
+    replace_fixture_text(full_history, R"("host": null, "delivery": null)",
+                         R"("host": {"id":"demo-host","name":"Harbor host","health":"ok","valid_for_s":45,
+                            "cpu_pct":17,"ram_pct":42,"disk_pct":35}, "delivery": null)");
+    Snapshot full_infra;
+    require(opsglyph::parse_snapshot(full_history, full_infra), "Full HTTP and host details were rejected");
+    scene.show_snapshot(full_infra, project_replay);
+    rendered("24 checks   12 OK   9 failed   3 unknown   /   Last 6s ago");
+    rendered("CPU 17% / RAM 42% / Disk 35%");
+    rendered("Host online");
+    save("infra-attempts-host");
+    lv_mem_monitor_t initial_history_pool{};
+    lv_mem_monitor(&initial_history_pool);
+    std::array<double, 90> history_samples{};
+    std::size_t history_floor = initial_history_pool.free_biggest_size;
+    for (auto& sample : history_samples) {
+        const auto before = Clock::now();
+        scene.show_snapshot(full_infra, project_replay);
+        lv_refr_now(display);
+        sample = std::chrono::duration<double, std::milli>(Clock::now() - before).count();
+        lv_mem_monitor_t pool{};
+        lv_mem_monitor(&pool);
+        history_floor = std::min(history_floor, pool.free_biggest_size);
+        require(pool.free_size == initial_history_pool.free_size, "HTTP history leaked LVGL memory");
+    }
+    std::sort(history_samples.begin(), history_samples.end());
+    std::cout << "SDL HTTP: " << history_samples.size() << " Infra redraws with host, p95 " << history_samples[85]
+              << " ms, smallest largest LVGL block " << history_floor << " B\n";
+    require(history_samples[85] <= 100 && history_floor >= 12'096, "Infra exceeded its redraw or memory budget");
+    auto mismatch = read_fixture(fixtures / "project-views.json");
+    replace_fixture_text(mismatch, R"("status": 503)", R"("status": 200, "reason": "content_mismatch")");
+    Snapshot mismatched;
+    require(opsglyph::parse_snapshot(mismatch, mismatched), "Content mismatch was rejected");
+    scene.show_snapshot(mismatched, project_replay);
+    rendered("Content mismatch");
+    require(!visible_label(root, "HTTP 200"), "Infra hid the content failure behind a matching status");
+    save("multi-infra-json");
+    scene.show_snapshot(mismatched, {true, false, 46, true, false, 46});
+    require(!visible_label(root, "Content mismatch"), "An expired mismatch was shown as current");
+    scene.show_snapshot(portfolio, project_replay);
     auto* settings = lv_obj_get_parent(rendered(LV_SYMBOL_SETTINGS));
     scene.update_device({65, std::nullopt});
     lv_group_focus_obj(settings);

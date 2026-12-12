@@ -4,6 +4,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tokio::time::Instant;
 
+mod content;
+pub(crate) use content::JsonCheck;
 pub mod github;
 pub mod host;
 
@@ -22,6 +24,7 @@ pub struct HttpProbe {
     endpoint: Url,
     client: Client,
     expected: StatusCode,
+    json_check: Option<JsonCheck>,
 }
 
 impl HttpProbe {
@@ -82,14 +85,28 @@ impl HttpProbe {
             endpoint,
             client,
             expected,
+            json_check: None,
         })
+    }
+
+    pub(crate) fn with_json_check(
+        mut self,
+        check: Option<JsonCheck>,
+    ) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        if check.as_ref().is_some_and(|rule| !rule.valid()) {
+            return Err("invalid JSON check".into());
+        }
+        self.json_check = check;
+        Ok(self)
     }
 
     pub async fn collect(&self) -> ProbeResult {
         self.collect_with_status().await.0
     }
 
-    pub(crate) async fn collect_with_status(&self) -> (ProbeResult, Option<u16>) {
+    pub(crate) async fn collect_with_status(
+        &self,
+    ) -> (ProbeResult, Option<u16>, Option<&'static str>) {
         let started = Instant::now();
         match self.client.get(self.endpoint.clone()).send().await {
             Ok(response) => {
@@ -102,6 +119,25 @@ impl HttpProbe {
                 ) {
                     ProbeResult::Unknown
                 } else if status == self.expected {
+                    if let Some(check) = &self.json_check {
+                        match check.matches(response).await {
+                            Some(true) => {}
+                            Some(false) => {
+                                return (
+                                    ProbeResult::Failed,
+                                    Some(status.as_u16()),
+                                    Some("content_mismatch"),
+                                );
+                            }
+                            None => {
+                                return (
+                                    ProbeResult::Unknown,
+                                    Some(status.as_u16()),
+                                    Some("content_unavailable"),
+                                );
+                            }
+                        }
+                    }
                     ProbeResult::Healthy {
                         latency_ms: u16::try_from(started.elapsed().as_millis())
                             .unwrap_or(u16::MAX),
@@ -109,15 +145,15 @@ impl HttpProbe {
                 } else {
                     ProbeResult::Failed
                 };
-                (result, Some(status.as_u16()))
+                (result, Some(status.as_u16()), None)
             }
             Err(error)
                 if error.is_timeout()
                     || (self.endpoint.scheme() == "http" && error.is_connect()) =>
             {
-                (ProbeResult::Failed, None)
+                (ProbeResult::Failed, None, None)
             }
-            Err(_) => (ProbeResult::Unknown, None),
+            Err(_) => (ProbeResult::Unknown, None, None),
         }
     }
 }

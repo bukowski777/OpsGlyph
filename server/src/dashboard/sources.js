@@ -12,6 +12,12 @@ const sourceAddress = document.querySelector("#source-address");
 const sourceStatus = document.querySelector("#source-status");
 const sourceInterval = document.querySelector("#source-interval");
 const sourceTimeout = document.querySelector("#source-timeout");
+const sourceFastConfirmation = document.querySelector("#source-fast-confirmation");
+const jsonType = document.querySelector("#source-json-type");
+const jsonField = document.querySelector("#source-json-field");
+const jsonText = document.querySelector("#source-json-text");
+const jsonBoolean = document.querySelector("#source-json-boolean");
+const jsonHint = document.querySelector("#source-json-hint");
 const sourceFeedback = document.querySelector("#source-feedback");
 const sourceList = document.querySelector("#source-admin-list");
 const sourceMode = document.querySelector("#sources-mode");
@@ -33,12 +39,31 @@ function setSourceFeedback(message, error = false) {
   sourceFeedback.dataset.state = error ? "error" : "saved";
 }
 
+function validateJsonCheck() {
+  const valid = (value, limit) => new TextEncoder().encode(value).length <= limit && !/\p{Cc}/u.test(value);
+  jsonField.setCustomValidity(jsonField.value.trim() && valid(jsonField.value, 64)
+    ? "" : sourceText("Enter a field name of up to 64 bytes without control characters."));
+  jsonText.setCustomValidity(valid(jsonText.value, 128)
+    ? "" : sourceText("Enter up to 128 bytes without control characters."));
+}
+
+function showJsonCheck() {
+  const kind = jsonType.value;
+  for (const [input, active] of [[jsonField, kind !== "status"], [jsonText, kind === "text"], [jsonBoolean, kind === "boolean"]]) {
+    input.disabled = !active;
+    input.parentElement.hidden = !active;
+  }
+  jsonHint.hidden = kind === "status";
+  validateJsonCheck();
+}
+
 function resetSourceForm() {
   editingSource = null;
   sourceForm.reset();
   sourceStatus.value = "200";
   sourceInterval.value = "15";
   sourceTimeout.value = "3";
+  showJsonCheck();
   sourceId.disabled = false;
   sourceFormHeading.textContent = sourceText("Add HTTP source");
   saveSource.textContent = sourceText("Add source");
@@ -58,6 +83,7 @@ function renderAddressOptions() {
 }
 
 function editSource(source) {
+  setSourceFeedback("");
   editingSource = source.id;
   sourceId.value = source.id;
   sourceId.disabled = true;
@@ -67,6 +93,14 @@ function editSource(source) {
   sourceStatus.value = String(source.expected_status);
   sourceInterval.value = String(source.interval_s);
   sourceTimeout.value = String(source.timeout_s);
+  sourceFastConfirmation.checked = source.fast_confirmation === true;
+  const rule = source.json_check;
+  const isBoolean = typeof rule?.equals === "boolean";
+  jsonType.value = !rule ? "status" : isBoolean ? "boolean" : "text";
+  jsonField.value = rule?.field ?? "";
+  jsonText.value = isBoolean ? "" : rule?.equals ?? "";
+  jsonBoolean.value = isBoolean ? String(rule.equals) : "true";
+  showJsonCheck();
   sourceFormHeading.textContent = `${sourceText("Edit")} ${source.name}`;
   saveSource.textContent = sourceText("Save source");
   cancelSource.hidden = false;
@@ -108,6 +142,12 @@ function renderSources() {
         ? `${source.approved_address} · HTTP ${source.expected_status} · toutes les ${source.interval_s} s · délai ${source.timeout_s} s`
         : `${source.approved_address} · HTTP ${source.expected_status} · every ${source.interval_s}s · timeout ${source.timeout_s}s`),
     );
+    if (source.json_check) {
+      copy.append(element("small", "", `${sourceText("JSON field")} · ${source.json_check.field}`));
+    }
+    if (source.fast_confirmation) {
+      copy.append(element("small", "", sourceText("Fast confirmation")));
+    }
     const actions = element("div", "source-admin-actions");
     const test = actionButton(sourceText("Test"), () => testSource(source, test));
     const edit = actionButton(sourceText("Edit"), () => editSource(source));
@@ -156,6 +196,13 @@ async function saveSourceChange(event) {
     interval_s: Number(sourceInterval.value),
     timeout_s: Number(sourceTimeout.value),
   };
+  if (sourceFastConfirmation.checked) payload.fast_confirmation = true;
+  if (jsonType.value !== "status") {
+    payload.json_check = {
+      field: jsonField.value,
+      equals: jsonType.value === "boolean" ? jsonBoolean.value === "true" : jsonText.value,
+    };
+  }
   const method = editingSource ? "PATCH" : "POST";
   const path = editingSource ? `${sourceEndpoint}/${encodeURIComponent(editingSource)}` : sourceEndpoint;
   sourceBusy = true;
@@ -215,7 +262,8 @@ async function testSource(source, button) {
     const latency = Number.isSafeInteger(result.latency_ms)
       ? window.opsGlyphI18n.locale === "fr" ? ` en ${result.latency_ms} ms` : ` in ${result.latency_ms} ms`
       : "";
-    setSourceFeedback(`${source.name}: ${sourceText(result.outcome)}${latency}.`, result.outcome !== "healthy");
+    const reason = httpReason(result.reason);
+    setSourceFeedback(`${source.name} · ${sourceText(result.outcome)}${latency}${reason ? " · " + reason : ""}.`, result.outcome !== "healthy");
   } catch (error) {
     setSourceFeedback(`${sourceText("Test failed.")} ${error.message}`, true);
   } finally {
@@ -234,10 +282,14 @@ async function updateSourcesPage() {
   }
 }
 
+jsonType.addEventListener("change", showJsonCheck);
+jsonField.addEventListener("input", validateJsonCheck);
+jsonText.addEventListener("input", validateJsonCheck);
 sourceForm.addEventListener("submit", saveSourceChange);
 cancelSource.addEventListener("click", () => { resetSourceForm(); setSourceFeedback("Edit cancelled."); });
 window.addEventListener("hashchange", updateSourcesPage);
 window.addEventListener("opsglyph:localechange", () => {
+  validateJsonCheck();
   renderSources();
   if (editingSource) {
     const source = sourceState.sources.find((value) => value.id === editingSource);

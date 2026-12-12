@@ -10,6 +10,8 @@ Start the SDL/LVGL simulator with local fixtures. The system overview starts hea
 
 The fixture path needs no network and displays “Local replay” and “DEMO”. Run `./scripts/dev simulator --capture .build/demo` to exercise the two-project navigation with pointer and keyboard events and save the 480 × 320 frames. Open `multi-pulse.bmp` for the Projects home and `multi-infra.bmp` for Harbor Web's Infra section.
 
+Compare `infra-attempts.bmp` with `infra-attempts-offline.bmp` to see a first successful check during an incident and the same history after a disconnect. The `infra-attempts-host.bmp` capture shows all 24 checks alongside host metrics.
+
 ## Replay on the ESP32 bench
 
 After completing the wiring and flash checks in the [hardware bring-up guide](hardware.md#ordered-checks), open the 115200 baud serial monitor on the unprovisioned board. Send `d` for healthy, `d` for incident, `d` for recovery, and `d` again to loop. The firmware embeds the same three v1 fixtures as the simulator and shows “Local replay” and “DEMO”. Each step waits for the next command, so you can inspect all four tabs by touch. Send `l` to return to the normal snapshot view or `m` to record memory and refresh metrics. The next `d` starts healthy. This replay runs offline and requires no configuration. An active network poller refuses it.

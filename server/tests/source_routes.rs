@@ -136,6 +136,256 @@ fn source(address: SocketAddr, id: &str) -> Value {
     })
 }
 
+async fn mock_json_http() -> (SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let state = Arc::new(AtomicUsize::new(0));
+    let selected = state.clone();
+    let fixture = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let index = selected.load(Ordering::Relaxed);
+            tokio::spawn(async move {
+                let mut request = [0; 2048];
+                let _ = socket.read(&mut request).await.unwrap();
+                let body = match index {
+                    0 => r#"{"status":"unhealthy","debug":"PRIVATE_SAMPLE"}"#.to_owned(),
+                    1 => r#"{"status":"healthy"}"#.to_owned(),
+                    2 => r#"{"status":false}"#.to_owned(),
+                    3 => r#"{"status":"false"}"#.to_owned(),
+                    4 => r#"{"nested":{"status":false}}"#.to_owned(),
+                    5 => r#"{"status":false"#.to_owned(),
+                    6 => r#"{"status":false}"#.to_owned() + &" ".repeat(8192 - 16),
+                    7 => r#"{"status":false}"#.to_owned() + &" ".repeat(8193 - 16),
+                    8 => r#"{"status":true,"status":false}"#.to_owned(),
+                    9 => r#"{"status":null}"#.to_owned(),
+                    12 => r#"{"status":false} {}"#.to_owned(),
+                    13 => r#"{"status":false,"invalid":}"#.to_owned(),
+                    _ => r#"{"status":false}"#.to_owned(),
+                };
+                let (left, right) = body.split_at(5);
+                let mut reply = format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\n{left}\r\n{:x}\r\n{right}\r\n",
+                    right.len()
+                );
+                if index == 14 {
+                    reply = format!(
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                } else if index == 15 {
+                    reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 8193\r\n\r\n{body}{}",
+                        " ".repeat(8193 - body.len())
+                    );
+                } else if !matches!(index, 10 | 11) {
+                    reply.push_str("0\r\n\r\n");
+                }
+                let _ = socket.write_all(reply.as_bytes()).await;
+                if index == 11 {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            });
+        }
+    });
+    (address, state, fixture)
+}
+
+#[tokio::test]
+async fn json_check_fits_escaped_source_fields_with_a_bounded_request() {
+    let (address, _) = mock_http(200).await;
+    let directory = temp("source-body-limit");
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("sources.json");
+    let database = directory.join("dashboard.sqlite3");
+    config(&path, &[address]);
+    let (_, app) =
+        live_routers(&path, Some((&database, DashboardAccess::Loopback, false))).unwrap();
+    let app = app.unwrap();
+    let proof = intent(&app).await;
+    let collection = "/api/v1/admin/sources";
+    let id = "a".repeat(64);
+    let mut definition = source(address, &id);
+    let base = format!("http://{address}/");
+    definition["url"] = json!(base.clone() + &"x".repeat(512 - base.len()));
+    definition["name"] = json!("DEMO".to_owned() + &"x".repeat(44));
+    definition["json_check"] = json!({"field": "\"".repeat(64), "equals": "\"".repeat(128)});
+    let encoded = definition.to_string();
+    assert!(encoded.len() > 1024);
+    let created = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            collection,
+            definition.clone(),
+            Some(&proof),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    for (limit, expected) in [
+        (2048, StatusCode::OK),
+        (2049, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let mut req = request(
+            Method::PATCH,
+            &format!("{collection}/{id}"),
+            Value::Null,
+            Some(&proof),
+        );
+        *req.body_mut() = Body::from(format!("{encoded:limit$}"));
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    drop(app);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn json_check_is_typed_bounded_and_persisted_for_manual_and_scheduled_checks() {
+    let (address, state, fixture) = mock_json_http().await;
+    let directory = temp("source-json");
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("sources.json");
+    let database = directory.join("dashboard.sqlite3");
+    config(&path, &[address]);
+    let settings = Some((database.as_path(), DashboardAccess::Loopback, false));
+    let sources = "/api/v1/admin/sources";
+    let edit = "/api/v1/admin/sources/web";
+    let test = "/api/v1/admin/sources/web/test";
+    let mut definition = source(address, "web");
+    definition["expected_status"] = json!(200);
+    definition["timeout_s"] = json!(1);
+    definition["json_check"] = json!({"field":"status","equals":"healthy"});
+    {
+        let (_, app) = live_routers(&path, settings).unwrap();
+        let app = app.unwrap();
+        let proof = intent(&app).await;
+        let created = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                sources,
+                definition.clone(),
+                Some(&proof),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        assert_eq!(json_body(created).await, definition);
+    }
+    let (_, app) = live_routers(&path, settings).unwrap();
+    let app = app.unwrap();
+    let proof = intent(&app).await;
+    let call = |method, path: &str, body| {
+        app.clone()
+            .oneshot(request(method, path, body, Some(&proof)))
+    };
+    let listed = json_body(call(Method::GET, sources, Value::Null).await.unwrap()).await;
+    assert_eq!(listed["sources"][0], definition);
+    let snap = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let req = request(Method::GET, "/api/v1/dashboard/snapshot", Value::Null, None);
+            let data = json_body(app.clone().oneshot(req).await.unwrap()).await;
+            if data["summary"]["fresh"] == 1 {
+                break data;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(snap["targets"][0]["health"], "warning");
+    assert_eq!(snap["targets"][0]["metrics"]["reason"], "content_mismatch");
+    assert!(snap["targets"][0]["metrics"]["last_success_at"].is_null());
+    assert!(!snap.to_string().contains("PRIVATE_SAMPLE"));
+    let mismatch = json_body(call(Method::POST, test, Value::Null).await.unwrap()).await;
+    assert_eq!(
+        mismatch,
+        json!({"outcome":"failed","reason":"content_mismatch"})
+    );
+    state.store(1, Ordering::Relaxed);
+    assert_eq!(
+        json_body(call(Method::POST, test, Value::Null).await.unwrap()).await["outcome"],
+        "healthy"
+    );
+    let unchanged = json_body(
+        call(Method::GET, "/api/v1/dashboard/snapshot", Value::Null)
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unchanged["targets"], snap["targets"]);
+    assert_eq!(unchanged["summary"]["open_incidents"], 0);
+
+    for invalid in [
+        json!({"field":"","equals":true}),
+        json!({"field":"  ","equals":true}),
+        json!({"field":"é".repeat(33),"equals":true}),
+        json!({"field":"status","equals":"text\n"}),
+        json!({"field":"status","equals":""}),
+        json!({"field":"status","equals":1}),
+        json!({"field":"status","equals":null}),
+        json!({"field":"status","equals":"x".repeat(129)}),
+    ] {
+        let mut bad = definition.clone();
+        bad["json_check"] = invalid;
+        assert_eq!(
+            call(Method::PATCH, edit, bad).await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    definition["json_check"]["equals"] = json!(false);
+    assert_eq!(
+        call(Method::PATCH, edit, definition.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    for (index, expected) in [
+        (2, "healthy"),
+        (3, "unknown"),
+        (4, "unknown"),
+        (5, "unknown"),
+        (6, "healthy"),
+        (7, "unknown"),
+        (8, "unknown"),
+        (9, "unknown"),
+        (10, "unknown"),
+        (11, "unknown"),
+        (12, "unknown"),
+        (13, "unknown"),
+        (14, "failed"),
+        (15, "unknown"),
+    ] {
+        state.store(index, Ordering::Relaxed);
+        let result = json_body(call(Method::POST, test, Value::Null).await.unwrap()).await;
+        assert_eq!(result["outcome"], expected, "case {index}");
+        if expected == "unknown" {
+            assert_eq!(result["reason"], "content_unavailable");
+        } else {
+            assert!(result.get("reason").is_none());
+        }
+    }
+    definition.as_object_mut().unwrap().remove("json_check");
+    state.store(11, Ordering::Relaxed);
+    assert_eq!(
+        call(Method::PATCH, edit, definition)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        json_body(call(Method::POST, test, Value::Null).await.unwrap()).await["outcome"],
+        "healthy"
+    );
+    fixture.abort();
+    drop(app);
+    fs::remove_dir_all(directory).unwrap();
+}
+
 #[tokio::test]
 async fn deleting_and_recreating_a_failing_source_records_two_distinct_incidents() {
     let (address, _) = mock_http(503).await;
@@ -553,12 +803,16 @@ async fn legacy_sources_migrate_to_three_second_timeout_and_edits_survive_restar
         ))
         .await
         .unwrap();
-    assert_eq!(json_body(listed).await["sources"][0]["timeout_s"], 3);
+    let legacy = json_body(listed).await;
+    assert_eq!(legacy["sources"][0]["timeout_s"], 3);
+    assert!(legacy["sources"][0].get("json_check").is_none());
+    assert!(legacy["sources"][0].get("fast_confirmation").is_none());
 
     let proof = intent(&dashboard).await;
     let mut edited = source(address, "legacy");
     edited["name"] = json!("Edited legacy health");
     edited["timeout_s"] = json!(5);
+    edited["fast_confirmation"] = json!(true);
     assert_eq!(
         dashboard
             .clone()
@@ -590,7 +844,93 @@ async fn legacy_sources_migrate_to_three_second_timeout_and_edits_survive_restar
         ))
         .await
         .unwrap();
-    assert_eq!(json_body(listed).await["sources"][0]["timeout_s"], 5);
+    let restored = json_body(listed).await;
+    assert_eq!(restored["sources"][0]["timeout_s"], 5);
+    assert_eq!(restored["sources"][0]["fast_confirmation"], true);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn fast_confirmation_advances_only_the_next_scheduled_check_and_cancels_on_edit() {
+    let (fast, fast_hits) = mock_http(503).await;
+    let (edited, edited_hits) = mock_http(503).await;
+    let directory = temp("fast-confirmation");
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("sources.json");
+    let database = directory.join("dashboard.sqlite3");
+    config(&path, &[fast, edited]);
+    let (_, dashboard) =
+        live_routers(&path, Some((&database, DashboardAccess::Loopback, false))).unwrap();
+    let app = dashboard.unwrap();
+    let proof = intent(&app).await;
+    let call = |method, path: &str, body| {
+        app.clone()
+            .oneshot(request(method, path, body, Some(&proof)))
+    };
+    let sources = "/api/v1/admin/sources";
+    let snapshot = "/api/v1/dashboard/snapshot";
+    let mut invalid = source(fast, "invalid");
+    invalid["fast_confirmation"] = json!("true");
+    assert_eq!(
+        call(Method::POST, sources, invalid).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let started = Instant::now();
+    for (id, address) in [("fast", fast), ("edited", edited)] {
+        let mut settings = source(address, id);
+        settings["fast_confirmation"] = json!(true);
+        let response = call(Method::POST, sources, settings).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(json_body(response).await["fast_confirmation"], true);
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let data = json_body(call(Method::GET, snapshot, Value::Null).await.unwrap()).await;
+            if data["summary"]["fresh"] == 2 {
+                assert_eq!(data["summary"]["health"], "warning");
+                assert_eq!(data["summary"]["open_incidents"], 0);
+                assert!(
+                    data["targets"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|t| t["ttl_s"] == 90)
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let manual = call(Method::POST, "/api/v1/admin/sources/fast/test", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(json_body(manual).await["outcome"], "failed");
+    let reset = call(
+        Method::PATCH,
+        "/api/v1/admin/sources/edited",
+        source(edited, "edited"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset.status(), StatusCode::OK);
+    assert!(json_body(reset).await.get("fast_confirmation").is_none());
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while fast_hits.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let data = json_body(call(Method::GET, snapshot, Value::Null).await.unwrap()).await;
+    assert_eq!(data["summary"]["open_incidents"], 1);
+    assert_eq!(data["incidents"][0]["target_id"], "fast");
+    assert_eq!(fast_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(edited_hits.load(Ordering::SeqCst), 2);
+    drop(app);
     fs::remove_dir_all(directory).unwrap();
 }
 
