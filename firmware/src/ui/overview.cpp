@@ -247,21 +247,17 @@ const char* signal_text(const Snapshot& snapshot, DeliveryStatus delivery) {
 
 } // namespace
 
-Overview::Overview(lv_obj_t* root, lv_group_t* input_group) : root_(root), input_group_(input_group) {
+Overview::Overview(lv_obj_t* root, lv_group_t* input_group, DisplaySettings settings)
+    : root_(root), input_group_(input_group), settings_(settings) {
     lv_obj_remove_style_all(root);
     lv_obj_set_scrollable(root, false);
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(root, lv_color_hex(background), 0);
 
-    label(root, margin, 11, "OpsGlyph", &lv_font_montserrat_20);
-    connection_ = label(root, 134, 15, "No snapshot", &lv_font_montserrat_14, muted);
-    truncate(connection_, 257);
+    brand_ = label(root, margin, 11, settings_.quiet() ? "Quiet" : "OpsGlyph", &lv_font_montserrat_20);
+    connection_ = label(root, 120, 15, "No snapshot", &lv_font_montserrat_14, muted);
+    truncate(connection_, 258);
     lv_obj_set_style_text_align(connection_, LV_TEXT_ALIGN_RIGHT, 0);
-    auto* badge = panel(root, 403, 10, 65, 27);
-    lv_obj_set_style_border_width(badge, 1, 0);
-    lv_obj_set_style_border_color(badge, lv_color_hex(border), 0);
-    mode_ = label(badge, 0, 0, "--", &lv_font_montserrat_14, muted);
-    lv_obj_center(mode_);
     rectangle(root, margin, 43, 456, 1, border);
 
     constexpr std::array names{"Overview", "Infra", "Delivery", "Events"};
@@ -281,34 +277,39 @@ Overview::Overview(lv_obj_t* root, lv_group_t* input_group) : root_(root), input
         }
         lv_obj_center(label(button, 0, 0, names[index]));
     }
-    create_project_views(root, input_group);
+    create_project_views(root);
+    device_button_ = button(root, 386, 2, 82, 40, device_action);
+    mode_ = label(device_button_, 0, 0, "--", &lv_font_montserrat_14, muted);
+    lv_obj_align(mode_, LV_ALIGN_CENTER, -11, 0);
+    lv_obj_align(label(device_button_, 0, 0, LV_SYMBOL_SETTINGS, &lv_font_montserrat_14, activity),
+                 LV_ALIGN_RIGHT_MID, -8, 0);
     select(View::overview);
 }
 
-void Overview::create_project_views(lv_obj_t* root, lv_group_t* input_group) {
-    auto add_button = [this, input_group](lv_obj_t* parent, int x, int y, int width, int height) {
-        auto* button = lv_button_create(parent);
-        lv_obj_set_pos(button, x, y);
-        lv_obj_set_size(button, width, height);
-        lv_obj_set_style_bg_color(button, lv_color_hex(surface), 0);
-        lv_obj_set_style_bg_color(button, lv_color_hex(raised_surface), LV_STATE_PRESSED);
-        lv_obj_set_style_radius(button, 10, 0);
-        lv_obj_set_style_border_width(button, 1, 0);
-        lv_obj_set_style_border_color(button, lv_color_hex(border), 0);
-        lv_obj_set_style_outline_width(button, 2, LV_STATE_FOCUS_KEY);
-        lv_obj_set_style_outline_color(button, lv_color_hex(activity), LV_STATE_FOCUS_KEY);
-        lv_obj_add_event_cb(button, open_project_view, LV_EVENT_CLICKED, this);
-        if (input_group) lv_group_add_obj(input_group, button);
-        return button;
-    };
+lv_obj_t* Overview::button(lv_obj_t* parent, int x, int y, int width, int height, lv_event_cb_t handler) {
+    auto* button = lv_button_create(parent);
+    lv_obj_set_pos(button, x, y);
+    lv_obj_set_size(button, width, height);
+    lv_obj_set_style_bg_color(button, lv_color_hex(surface), 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(raised_surface), LV_STATE_PRESSED);
+    lv_obj_set_style_radius(button, 10, 0);
+    lv_obj_set_style_border_width(button, 1, 0);
+    lv_obj_set_style_border_color(button, lv_color_hex(border), 0);
+    lv_obj_set_style_outline_width(button, 2, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_color(button, lv_color_hex(activity), LV_STATE_FOCUS_KEY);
+    lv_obj_add_event_cb(button, handler, LV_EVENT_CLICKED, this);
+    if (input_group_) lv_group_add_obj(input_group_, button);
+    return button;
+}
 
-    scope_button_ = add_button(root, margin, 47, 96, 40);
+void Overview::create_project_views(lv_obj_t* root) {
+    scope_button_ = button(root, margin, 47, 96, 40, open_project_view);
     scope_label_ = label(scope_button_, 0, 0, "< Projects");
     truncate(scope_label_, 82);
     lv_obj_set_style_text_align(scope_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(scope_label_);
 
-    project_selector_button_ = add_button(root, 116, 47, 250, 40);
+    project_selector_button_ = button(root, 116, 47, 250, 40, open_project_view);
     project_selector_label_ = label(project_selector_button_, 12, 12, "Project");
     truncate(project_selector_label_, 190);
     label(project_selector_button_, 222, 12, LV_SYMBOL_DOWN, &lv_font_montserrat_14, muted);
@@ -322,7 +323,7 @@ void Overview::create_project_views(lv_obj_t* root, lv_group_t* input_group) {
     truncate(project_footer_, 456);
     for (std::size_t index = 0; index < project_rows_.size(); ++index) {
         auto& row = project_rows_[index];
-        row.button = add_button(project_list_, margin, 42 + static_cast<int>(index) * 55, 456, 48);
+        row.button = button(project_list_, margin, 42 + static_cast<int>(index) * 55, 456, 48, open_project_view);
         row.glyph = lv_line_create(row.button);
         lv_obj_set_pos(row.glyph, 13, 12);
         lv_obj_set_style_line_width(row.glyph, 2, 0);
@@ -334,7 +335,7 @@ void Overview::create_project_views(lv_obj_t* root, lv_group_t* input_group) {
         truncate(row.health, 126);
     }
 
-    system_entry_ = add_button(project_list_, margin, 178, 456, 34);
+    system_entry_ = button(project_list_, margin, 178, 456, 34, open_project_view);
     label(system_entry_, 14, 8, "System overview", &lv_font_montserrat_14);
 }
 
@@ -762,6 +763,105 @@ void Overview::navigate(lv_event_t* event) {
     }
 }
 
+void Overview::device_action(lv_event_t* event) {
+    auto& ui = *static_cast<Overview*>(lv_event_get_user_data(event));
+    const auto* clicked = lv_event_get_target_obj(event);
+    if (!ui.device_page_) {
+        ui.sync_system_page(false);
+        ui.device_page_ = rectangle(ui.root_, 0, 45, display_width, 275, background);
+        auto* page = ui.device_page_;
+        auto* back = ui.button(page, margin, 5, 96, 40, device_action);
+        lv_obj_center(label(back, 0, 0, "< Back"));
+        label(page, 122, 13, "Device", &lv_font_montserrat_20);
+        lv_obj_align(label(page, 0, 0, ui.device_.internal_heap_bytes ? "ESP32" : "Simulator",
+                           &lv_font_montserrat_14, muted), LV_ALIGN_TOP_RIGHT, -margin, 17);
+        auto* link = panel(page, margin, 54, 456, 68);
+        ui.device_scope_ = label(link, 12, 9, "", &lv_font_montserrat_20);
+        truncate(ui.device_scope_, 290);
+        ui.device_health_ = label(link, 0, 0, "", &lv_font_montserrat_20);
+        lv_obj_align(ui.device_health_, LV_ALIGN_TOP_RIGHT, -12, 9);
+        ui.device_link_ = label(link, 12, 41, "", &lv_font_montserrat_14, muted);
+        label(page, margin, 134, "Version", &lv_font_montserrat_14, muted);
+        label(page, margin, 156, terminal_version, &lv_font_montserrat_20);
+        label(page, 166, 134, "Uptime", &lv_font_montserrat_14, muted);
+        ui.device_uptime_ = label(page, 166, 156, "", &lv_font_montserrat_20);
+        label(page, 320, 134, ui.device_.internal_heap_bytes ? "Internal heap free" : "LVGL pool free",
+              &lv_font_montserrat_14, muted);
+        ui.device_memory_ = label(page, 320, 156, "", &lv_font_montserrat_20);
+        ui.device_note_ = label(page, margin, 193, "", &lv_font_montserrat_14, muted);
+        ui.quiet_label_ = label(ui.button(page, margin, 223, 180, 44, device_action), 0, 0, "");
+        ui.brightness_label_ = label(ui.button(page, 200, 223, 268, 44, device_action), 0, 0, "");
+        lv_obj_center(ui.quiet_label_);
+        lv_obj_center(ui.brightness_label_);
+        if (ui.input_group_) lv_group_focus_obj(back);
+    } else if (clicked == lv_obj_get_parent(ui.quiet_label_)) {
+        ui.settings_.toggle_quiet();
+        lv_label_set_text_static(ui.brand_, ui.settings_.quiet() ? "Quiet" : "OpsGlyph");
+    } else if (clicked == lv_obj_get_parent(ui.brightness_label_)) {
+        ui.settings_.cycle_brightness();
+    } else {
+        if (ui.input_group_) lv_group_focus_obj(ui.device_button_);
+        lv_obj_delete(ui.device_page_);
+        ui.device_page_ = nullptr;
+    }
+    ui.show_selected();
+}
+
+void Overview::update_device(DeviceStatus status) {
+    device_ = status;
+    if (device_page_) show_device();
+}
+
+void Overview::show_device() {
+    const auto* project = focused_project_ ? &snapshot_.projects[*focused_project_] : nullptr;
+    const auto tone = project ? project_tone(*project, delivery_) : system_status(snapshot_, delivery_);
+    lv_label_set_text(device_scope_, project ? project->name.data() : "System health");
+    lv_label_set_text_static(device_health_, tone.label);
+    lv_obj_set_style_text_color(device_health_, lv_color_hex(tone.color), 0);
+    const char* message = "Check the connection and the service.";
+    if (delivery_.local_replay) {
+        message = "Local demo. No network checks.";
+    } else if (delivery_.online) {
+        message = "Service reachable. Check source status in Overview.";
+    } else {
+        switch (device_.issue) {
+            case LinkIssue::unconfigured: message = "No configuration. Set up this device over USB."; break;
+            case LinkIssue::starting: message = "Connecting to the service..."; break;
+            case LinkIssue::worker: message = "Network task failed to start. Check memory."; break;
+            case LinkIssue::wifi: message = "Wi-Fi unavailable. Check network settings."; break;
+            case LinkIssue::clock: message = "Clock not synchronized. Check time service."; break;
+            case LinkIssue::body: message = "Snapshot incomplete or too large."; break;
+            case LinkIssue::response: message = "Snapshot rejected. Check server compatibility."; break;
+            case LinkIssue::transport: message = "Request failed. Check service, pairing and TLS."; break;
+            case LinkIssue::none: break;
+        }
+    }
+    lv_label_set_text_static(device_link_, message);
+    const auto seconds = device_.uptime_s;
+    if (seconds < 86'400) {
+        lv_label_set_text_fmt(device_uptime_, "%uh %02um %02us", static_cast<unsigned>(seconds / 3600),
+                              static_cast<unsigned>(seconds / 60 % 60), static_cast<unsigned>(seconds % 60));
+    } else {
+        lv_label_set_text_fmt(device_uptime_, "%llud %02uh %02um", static_cast<unsigned long long>(seconds / 86'400),
+                              static_cast<unsigned>(seconds / 3600 % 24), static_cast<unsigned>(seconds / 60 % 60));
+    }
+    if (device_.internal_heap_bytes) {
+        lv_label_set_text_fmt(device_memory_, "%u KiB", static_cast<unsigned>(*device_.internal_heap_bytes / 1024));
+    } else {
+        lv_mem_monitor_t pool{};
+        lv_mem_monitor(&pool);
+        lv_label_set_text_fmt(device_memory_, "%u KiB", static_cast<unsigned>(pool.free_size / 1024));
+    }
+    lv_label_set_text_static(device_note_, device_.save_failed ? "Could not save. Settings apply until restart." :
+                             device_.internal_heap_bytes ? "Quiet halves the backlight. Alerts stay on screen." :
+                                                           "Preview only. This simulator has no backlight.");
+    lv_obj_set_style_text_color(device_note_, lv_color_hex(device_.save_failed ? attention : muted), 0);
+    lv_label_set_text_static(quiet_label_, settings_.quiet() ? "Quiet on" : "Quiet off");
+    lv_obj_set_style_text_color(quiet_label_, lv_color_hex(settings_.quiet() ? activity : text), 0);
+    constexpr std::array levels{"Brightness: Low", "Brightness: Medium", "Brightness: High"};
+    lv_label_set_text_static(brightness_label_, levels[settings_.level()]);
+}
+
 void Overview::select(View view) {
     selected_ = view;
     project_selector_open_ = false;
@@ -885,14 +985,26 @@ void Overview::show_selected() {
         lv_label_set_text_static(connection_, "Local replay");
     } else if (delivery_.has_snapshot) {
         const char* link = delivery_.online ? "Online" : "Offline";
-        const bool stale = !projects_visible && delivery_.stale;
+        const bool project_age = device_page_ ? focused : projects_visible;
+        const bool stale = !project_age && delivery_.stale;
         const char* data = !delivery_.online ? "Cache" : stale ? "Stale" : "Age";
-        const auto age = projects_visible ? delivery_.project_age_seconds : delivery_.age_seconds;
-        if (projects_visible && age >= unknown_project_age_s) {
+        const auto age = project_age ? delivery_.project_age_seconds : delivery_.age_seconds;
+        if (project_age && age >= unknown_project_age_s) {
             lv_label_set_text_fmt(connection_, "%s  /  Unknown age", link);
         } else {
             lv_label_set_text_fmt(connection_, "%s  /  %s %llus", link, data, static_cast<unsigned long long>(age));
         }
+    }
+    const bool header_back = !device_page_ && system_visible && can_show_projects;
+    lv_obj_set_x(connection_, header_back ? 217 : 120);
+    lv_obj_set_width(connection_, header_back ? 161 : 258);
+    if (device_page_) {
+        for (auto* object : {scope_button_, project_selector_button_, project_context_, project_list_}) {
+            lv_obj_set_hidden(object, true);
+        }
+        for (auto* item : nav_) lv_obj_set_hidden(item, true);
+        show_device();
+        return;
     }
     lv_obj_set_hidden(scope_button_, home || !can_show_projects);
     lv_label_set_text_static(scope_label_, "< Projects");
@@ -904,8 +1016,6 @@ void Overview::show_selected() {
         lv_label_set_text_static(project_context_, tone.label);
         lv_obj_set_style_text_color(project_context_, lv_color_hex(tone.color), 0);
     }
-    lv_obj_set_x(connection_, system_visible && can_show_projects ? 215 : 134);
-    lv_obj_set_width(connection_, system_visible && can_show_projects ? 176 : 257);
     lv_obj_set_pos(project_list_, 0, home ? 45 : 91);
     lv_obj_set_height(project_list_, home ? 218 : 172);
     lv_obj_set_y(project_footer_, home ? 196 : 148);

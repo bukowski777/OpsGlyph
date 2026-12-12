@@ -75,6 +75,14 @@ public:
 
     void select_view(View view) { overview_.select(view); }
     View selected_view() const { return overview_.selected(); }
+    void update_device(opsglyph::DeviceStatus status) { overview_.update_device(status); }
+    void update_uptime() {
+        const auto elapsed = SDL_GetTicks64() / 1000;
+        if (elapsed != uptime_s_) {
+            uptime_s_ = elapsed;
+            overview_.update_device({elapsed, std::nullopt});
+        }
+    }
     void show_snapshot(const Snapshot& snapshot, opsglyph::DeliveryStatus delivery = {}) {
         overview_.show(snapshot, delivery);
     }
@@ -90,6 +98,7 @@ private:
     Overview overview_;
     const std::array<Snapshot, names.size()>& snapshots_;
     std::size_t selected_ = 0;
+    std::uint64_t uptime_s_ = 0;
 };
 
 void tick_for(std::chrono::milliseconds duration) {
@@ -416,6 +425,32 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     rendered("Unknown");
     rendered("Offline  /  No snapshot");
     rendered("Waiting for first snapshot");
+    tap_label(LV_SYMBOL_SETTINGS);
+    rendered("Device");
+    rendered("Offline  /  No snapshot");
+    rendered("Uptime");
+    rendered("LVGL pool free");
+    rendered("Version");
+    rendered("Unknown");
+    require(!visible_label(root, "DEMO") && !visible_label(root, "LIVE"),
+            "The device screen invented a mode before receiving a snapshot");
+    tap_label("< Back");
+    rendered("Waiting for first snapshot");
+    scene.update_device({3'723, 52'224, opsglyph::LinkIssue::clock});
+    tap_label(LV_SYMBOL_SETTINGS);
+    rendered("Internal heap free");
+    rendered("51 KiB");
+    rendered("1h 02m 03s");
+    rendered("Clock not synchronized. Check time service.");
+    scene.update_device({3'724, 0, opsglyph::LinkIssue::wifi, true});
+    rendered("Wi-Fi unavailable. Check network settings.");
+    rendered("0 KiB");
+    rendered("Could not save. Settings apply until restart.");
+    scene.update_device({259'200, 61'440, opsglyph::LinkIssue::transport});
+    rendered("3d 00h 00m");
+    rendered("Request failed. Check service, pairing and TLS.");
+    tap_label("< Back");
+    scene.update_device({});
     require(!visible_label(root, "Healthy") && !visible_label(root, "LIVE"), "Startup claimed live health");
     save("offline-empty");
 
@@ -583,6 +618,9 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
             auto* group = lv_obj_get_group(detail);
             require(group, "Events detail is absent from keyboard navigation");
             lv_group_focus_obj(lv_group_get_obj_by_index(group, 3));
+            press(window, SDLK_TAB);
+            require(lv_group_get_focused(group) == lv_obj_get_parent(rendered(LV_SYMBOL_SETTINGS)),
+                    "Tab could not reach Device settings");
             press(window, SDLK_TAB);
             require(lv_group_get_focused(group) == detail, "Tab could not focus Events detail");
             for (int step = 0; step < 2; ++step) press(window, SDLK_UP);
@@ -799,6 +837,43 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     save("multi-focus");
     require(!visible_label(root, "200 / 73 ms"), "Infra mixed two projects");
     save("multi-infra");
+    auto* settings = lv_obj_get_parent(rendered(LV_SYMBOL_SETTINGS));
+    scene.update_device({65, std::nullopt});
+    lv_group_focus_obj(settings);
+    press(window, SDLK_RETURN);
+    rendered("Device");
+    rendered("Local replay");
+    rendered("DEMO");
+    rendered("Incident");
+    tap_label("Quiet off");
+    rendered("Quiet on");
+    tap_label("Brightness: High");
+    rendered("Brightness: Low");
+    rendered("Incident");
+    save("device-quiet");
+    scene.show_snapshot(reordered_portfolio, {false, false, 25, true, false, 26});
+    scene.update_device({91, std::nullopt});
+    rendered("Offline  /  Cache 26s");
+    rendered("Unknown");
+    rendered("Quiet on");
+    require(!visible_label(root, "Incident"), "Offline diagnostics confirmed a cached incident");
+    save("device-offline");
+    scene.show_snapshot(reordered_portfolio, project_replay);
+    rendered("Incident");
+    tap_label("< Back");
+    rendered("Harbor Web");
+    rendered("Infrastructure");
+    rendered("HTTP 503");
+    rendered("Quiet");
+    tap_label(LV_SYMBOL_SETTINGS);
+    tap_label("Quiet on");
+    tap_label("Brightness: Low");
+    tap_label("Brightness: Medium");
+    rendered("Brightness: High");
+    tap_label("< Back");
+    require(!visible_label(root, "Quiet"), "Disabling Quiet left its indicator active");
+    rendered("Harbor Web");
+    rendered("Infrastructure");
     scene.select_view(View::delivery);
     rendered("Delivery");
     rendered("No GitHub source");
@@ -1004,6 +1079,24 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
               << samples[85] << " ms, smallest largest LVGL block " << largest_floor << " B\n";
     require(samples[85] <= 100, "Project redraw exceeded its p95 budget of 100 ms");
     require(largest_floor >= 12'096, "Project navigation reduced the largest LVGL block below baseline");
+
+    // Include allocation, actual draw and teardown, without SDL's deliberate input delays.
+    for (std::size_t index = 0; index < samples.size(); ++index) {
+        const auto before = Clock::now();
+        lv_obj_send_event(settings, LV_EVENT_CLICKED, nullptr);
+        lv_refr_now(display);
+        samples[index] = std::chrono::duration<double, std::milli>(Clock::now() - before).count();
+        require((visible_label(root, "Device") != nullptr) == (index % 2 == 0),
+                "Device settings failed to open or close");
+        lv_mem_monitor_t pool{};
+        lv_mem_monitor(&pool);
+        largest_floor = std::min(largest_floor, pool.free_biggest_size);
+    }
+    std::sort(samples.begin(), samples.end());
+    std::cout << "SDL device: " << samples.size() << " open/close redraws, p95 " << samples[85]
+              << " ms, smallest largest LVGL block " << largest_floor << " B\n";
+    require(samples[85] <= 100, "Device redraw exceeded its p95 budget of 100 ms");
+    require(largest_floor >= 12'096, "Device navigation reduced the largest LVGL block below baseline");
 }
 
 struct Options {
@@ -1121,6 +1214,7 @@ int main(int argc, char** argv) {
                     scene.show_delivery(state, now);
                     next_age_render = Clock::now() + std::chrono::seconds(1);
                 }
+                scene.update_uptime();
                 lv_timer_handler();
                 SDL_Delay(5);
             }
@@ -1131,6 +1225,7 @@ int main(int argc, char** argv) {
             const auto started = Clock::now();
             while (lv_is_initialized() && lv_display_get_default()) {
                 const auto elapsed = Clock::now() - started;
+                scene.update_uptime();
                 const std::size_t scenario = elapsed >= std::chrono::seconds(10) ? 2
                                              : elapsed >= std::chrono::seconds(5) ? 1 : 0;
                 if (scenario != scene.selected()) {

@@ -16,6 +16,7 @@ enum class PollEventKind : std::uint8_t {
   updated,
   not_modified,
   offline,
+  wifi_unavailable,
   clock_invalid,
   body_rejected,
   response_rejected,

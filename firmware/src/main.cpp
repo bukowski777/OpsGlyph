@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <LovyanGFX.hpp>
+#include <Preferences.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <esp_timer.h>
@@ -10,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <new>
+#include <optional>
 
 #include "model/demo_replay.hpp"
 #include "net/device_poller.hpp"
@@ -116,6 +118,54 @@ opsglyph::DevicePoller devicePoller;
 opsglyph::ProvisioningSession provisioningSession;
 opsglyph::SnapshotState networkState;
 uint64_t lastNetworkRenderMs = 0;
+opsglyph::LinkIssue linkIssue = opsglyph::LinkIssue::unconfigured;
+opsglyph::DisplaySettings displaySettings;
+constexpr const char* kDisplayKey = "display_v1";
+
+void loadDisplaySettings() {
+  Preferences storage;
+  if (storage.begin("opsglyph", true)) {
+    displaySettings = opsglyph::DisplaySettings(storage.getUChar(kDisplayKey, displaySettings.encoded()));
+    storage.end();
+  }
+  display.setBrightness(displaySettings.brightness());
+}
+
+// Keep PWM and NVS access outside LVGL callbacks. Coalesce taps into one write.
+void updateDisplaySettings(uint32_t nowMs) {
+  static auto persisted = displaySettings.encoded();
+  static uint32_t changedMs = 0;
+  static bool pending = false;
+  static bool failed = false;
+  static std::optional<uint32_t> lastSampleMs;
+  static auto lastIssue = linkIssue;
+  const auto next = overviewUi->display_settings();
+  if (next.encoded() != displaySettings.encoded()) {
+    displaySettings = next;
+    display.setBrightness(next.brightness());
+    changedMs = nowMs;
+    pending = next.encoded() != persisted;
+    failed = false;
+    lastSampleMs.reset();
+  }
+  if (pending && nowMs - changedMs >= 1'000) {
+    pending = false;
+    Preferences storage;
+    failed = !storage.begin("opsglyph", false) ||
+             storage.putUChar(kDisplayKey, next.encoded()) != 1 ||
+             storage.getUChar(kDisplayKey, 255) != next.encoded();
+    storage.end();
+    if (!failed) persisted = next.encoded();
+    lastSampleMs.reset();
+  }
+  if (!lastSampleMs || linkIssue != lastIssue || nowMs - *lastSampleMs >= 1'000) {
+    lastSampleMs = nowMs;
+    lastIssue = linkIssue;
+    const auto heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    overviewUi->update_device({static_cast<uint64_t>(esp_timer_get_time()) / 1'000'000,
+                               heap, linkIssue, failed});
+  }
+}
 
 struct TouchTarget {
   int16_t x;
@@ -302,8 +352,9 @@ void startLvgl(const opsglyph::Snapshot* demoSnapshot = nullptr) {
   lv_indev_set_read_cb(touchInput, readLvglTouch);
   lv_indev_set_display(touchInput, lvDisplay);
 
-  static opsglyph::Overview overview(lv_screen_active());
+  static opsglyph::Overview overview(lv_screen_active(), nullptr, displaySettings);
   overviewUi = &overview;
+  updateDisplaySettings(millis());
   if (demoSnapshot != nullptr) {
     overview.show(*demoSnapshot);
   }
@@ -377,28 +428,39 @@ void consumeNetwork(uint64_t nowMs) {
 
   switch (event.kind) {
     case opsglyph::PollEventKind::updated:
+      linkIssue = opsglyph::LinkIssue::none;
       networkState.accept_snapshot(event.snapshot, event.received_ms, event.project_age_s);
       Serial.printf("NETWORK state=updated sequence=%llu projects=%u\n",
                     static_cast<unsigned long long>(event.snapshot.sequence),
                     static_cast<unsigned>(event.snapshot.project_count));
       break;
     case opsglyph::PollEventKind::not_modified:
+      linkIssue = networkState.has_snapshot() ? opsglyph::LinkIssue::none : opsglyph::LinkIssue::response;
       Serial.println(networkState.confirm_not_modified() ? "NETWORK state=not-modified" :
                                                     "NETWORK state=rejected reason=empty-cache");
       break;
+    case opsglyph::PollEventKind::wifi_unavailable:
+      linkIssue = opsglyph::LinkIssue::wifi;
+      networkState.mark_offline();
+      Serial.println("NETWORK state=offline reason=wifi");
+      break;
     case opsglyph::PollEventKind::clock_invalid:
+      linkIssue = opsglyph::LinkIssue::clock;
       networkState.mark_offline();
       Serial.println("NETWORK state=offline reason=clock-invalid");
       break;
     case opsglyph::PollEventKind::body_rejected:
+      linkIssue = opsglyph::LinkIssue::body;
       networkState.mark_offline();
       Serial.println("NETWORK state=offline reason=body-rejected");
       break;
     case opsglyph::PollEventKind::response_rejected:
+      linkIssue = opsglyph::LinkIssue::response;
       networkState.mark_offline();
       Serial.println("NETWORK state=offline reason=response-rejected");
       break;
     case opsglyph::PollEventKind::offline:
+      linkIssue = opsglyph::LinkIssue::transport;
       networkState.mark_offline();
       Serial.println("NETWORK state=offline reason=connection");
       break;
@@ -408,12 +470,19 @@ void consumeNetwork(uint64_t nowMs) {
 
 void startProvisionedNetwork(bool displayReady) {
   auto* deviceConfig = new (std::nothrow) opsglyph::DeviceConfig;
-  if (deviceConfig != nullptr && opsglyph::loadDeviceConfig(*deviceConfig)) {
+  if (deviceConfig == nullptr) {
+    linkIssue = opsglyph::LinkIssue::worker;
+    Serial.println("NETWORK state=offline reason=config-allocation");
+    return;
+  }
+  if (opsglyph::loadDeviceConfig(*deviceConfig)) {
+    linkIssue = opsglyph::LinkIssue::starting;
     Serial.println("NETWORK provisioning=valid secrets=redacted");
     if (displayReady) {
       startLvgl();
     }
     if (!devicePoller.start(*deviceConfig)) {
+      linkIssue = opsglyph::LinkIssue::worker;
       Serial.println("NETWORK state=offline reason=worker-start");
     }
   }
@@ -495,7 +564,7 @@ void setup() {
 
   const bool initialized = display.init();
   display.setRotation(1);
-  display.setBrightness(160);
+  loadDisplaySettings();
   display.setSwapBytes(true);
   Serial.printf("LCD init=%s width=%ld height=%ld spi_hz=%lu i2c_hz=%lu\n",
                 initialized ? "ok" : "failed", static_cast<long>(display.width()),
@@ -539,6 +608,7 @@ void loop() {
       lastLvTickMs = nowMs;
     }
     lv_timer_handler();
+    updateDisplaySettings(nowMs);
     if (nowMs - lastMetricsMs >= 5'000) {
       printMemoryAndTiming("lvgl-running");
       lastMetricsMs = nowMs;

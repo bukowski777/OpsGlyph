@@ -1,4 +1,5 @@
 #include "model/demo_replay.hpp"
+#include "model/display_settings.hpp"
 #include "model/snapshot.hpp"
 
 #include <algorithm>
@@ -81,11 +82,34 @@ void check_demo_replay(const opsglyph::DemoReplay::Fixtures& fixtures, std::stri
     check(p95 <= 5, "Desktop DEMO replay exceeded its p95 budget of 5 ms");
 }
 
+void check_display_settings() {
+    opsglyph::DisplaySettings settings;
+    check(!settings.quiet() && settings.brightness() == 160, "Default backlight changed");
+    for (auto normal : {80, 120, 160}) {
+        settings.cycle_brightness();
+        check(settings.brightness() == normal, "Brightness step is missing");
+        settings.toggle_quiet();
+        const opsglyph::DisplaySettings restored(settings.encoded());
+        check(restored.quiet() && restored.brightness() == normal / 2,
+              "Restoring Quiet lost the dimmed backlight");
+        settings.toggle_quiet();
+        check(settings.brightness() == normal, "Disabling Quiet lost the selected brightness");
+    }
+    for (unsigned byte = 0; byte <= 255; ++byte) {
+        const opsglyph::DisplaySettings restored(static_cast<std::uint8_t>(byte));
+        check(restored.brightness() >= 40 && restored.brightness() <= 160,
+              "A stored setting can blank or overdrive the backlight");
+        if (byte > 5) check(!restored.quiet() && restored.brightness() == 160,
+                            "Invalid stored settings should revert to the boot default");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         check(argc == 2, "Expected the fixture directory");
+        check_display_settings();
         const auto healthy = fixture(argv[1], "healthy");
         const auto incident = fixture(argv[1], "incident");
         const auto recovered = fixture(argv[1], "recovered");

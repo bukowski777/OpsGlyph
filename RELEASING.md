@@ -6,7 +6,9 @@ build on another revision is not release evidence.
 ## Version and qualification
 
 Keep the Rust package version, Home Assistant app version, container label, tag,
-and release title aligned. Use SemVer tags with a `v` prefix.
+and release title aligned. Set `terminal_version` in
+[`overview.hpp`](firmware/src/ui/overview.hpp) to the exact candidate or release
+version before building both terminal targets. Use SemVer tags with a `v` prefix.
 
 1. Publish each `v0.4.3-rc.N` as a prerelease after backup, deployment, flash, and the
    initial authenticated smoke checks succeed on the named bench combination.

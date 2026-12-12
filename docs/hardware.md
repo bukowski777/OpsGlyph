@@ -55,6 +55,24 @@ Once the pinned firmware build has resolved packages, run its esptool binary. Se
 
 If the USB transport fails, check whether the device enumerates with a data-capable cable and direct port. If detection succeeds and bootloader entry fails, hold BOOT while resetting via EN according to the actual DevKit guide. Preserve any existing firmware before an authorized first upload when its contents matter. Restore a known-good image over USB for recovery and retain the image and flash layout together.
 
+## Backlight without a picture
+
+Pause endurance testing. Record whether the red, green and blue fills, the grid and the first view are visible at the next approved start. The [boot sequence](../firmware/src/main.cpp) draws the colors and grid before starting LVGL or the network. The backlight has a separate control line. SPI readback is disabled, so a completed flush or a successful HTTPS poll cannot confirm the picture.
+
+If even the colors are absent, check the panel revision, supply and 13-pin connector first. With all power disconnected, compare the harness with the [classic wiring table](#classic-esp32-wiring), especially LCD_CS on GPIO13, LCD_RST on GPIO26, LCD_DC on GPIO27, SCLK on GPIO18 and MOSI on GPIO23. Record the panel rail under load on a verified bench before resuming qualification. If the grid appears but the first view fails, record the last readable stage and compare it with startup and allocation diagnostics. An unprovisioned terminal normally stays on the grid.
+
+Opening the serial port can reset the board. Get approval for that step separately. The `r` and `t` commands are only available before LVGL starts. Keep the installed image and pairing intact while isolating the fault.
+
+## Device controls
+
+Open the gear beside **DEMO**, **LIVE** or **--** in the top right of any LVGL screen. On an unprovisioned board the startup grid still waits for the serial command `l` or `d`. **Back** returns to the previous section. If the selected project disappeared while the screen was open, the terminal returns to Projects.
+
+**Device** identifies the terminal build and shows uptime, free internal heap and the selected project or system health. The header keeps the link and age of the same view. A retained snapshot reports **Unknown** health when disconnected. Separate messages indicate missing configuration, Wi-Fi association failure, an unsynchronized clock or a rejected snapshot. A failed request alone cannot distinguish a network fault from an unavailable service, failed pairing or TLS error.
+
+Tap **Brightness** to cycle through Low, Medium and High, corresponding to backlight settings 80, 120 and 160. High remains the initial setting. **Quiet** halves the selected value and leaves incidents and polling unchanged. The ESP32 writes one display preference byte under `opsglyph/display_v1` after one second without further changes. A failed write or readback shows a warning. Pairing data uses a separate key.
+
+The desktop simulator previews these controls for the current process and displays the free LVGL pool. Physical brightness, restart persistence and readability at the lowest setting still need panel verification.
+
 ## Bench results
 
 The classic ESP32-D0WD-V3 rev. 3.1 with 4 MiB of flash drove the ST7796S LCD in landscape at 10 MHz SPI. The board passed all nine GT911 touch targets. The operator navigated between the four LVGL views and observed the healthy, incident and recovered states in local DEMO. With a Raspberry Pi 3B running the Home Assistant 0.4.0 app, the paired ESP32 also received LIVE snapshots over Wi-Fi and authenticated HTTPS, including conditional responses.
@@ -66,4 +84,4 @@ The classic ESP32-D0WD-V3 rev. 3.1 with 4 MiB of flash drove the ST7796S LCD in 
 | Internal memory during the initial LIVE run | Sampled free heap fell to 10,380 bytes and the largest free block to 9,716 bytes, below the 40 KiB and 24 KiB targets |
 | Subsequent 0.4.2 LIVE run, 21 polls over 121.83 s | Minimum post-poll free heap 52,696 bytes and largest block 38,900 bytes. The lifetime minimum including TLS activity was 2,792 bytes free. |
 
-The 0.4.3 RC2 endurance trial stopped after intermittent loss of the picture. The same verified RC2 firmware showed both a dark backlit panel and a normal Projects view. The Pi also reported undervoltage. The cause of the display failure remains undetermined. Neither interrupted interval counts towards endurance. Verify power and repeat the optical checks before restarting qualification. Physical touch-to-visible latency remains open.
+The 0.4.3 RC2 endurance trial stopped after intermittent loss of the picture. The same verified RC2 firmware showed both a dark backlit panel and a normal Projects view. The Pi also reported undervoltage. On 12 December 2026 the operator restored the picture with the ESP32 reset button and confirmed that Infra, Delivery and Events retained the selected project and that `< Projects` returned to the list. The cause of the display failure remains undetermined. Neither interrupted interval counts towards endurance. Verify power and repeat the optical checks before restarting qualification. Physical touch-to-visible latency remains open.

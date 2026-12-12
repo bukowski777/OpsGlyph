@@ -34,6 +34,8 @@ The local **DEMO** replay shows system health, opens a synthetic incident after 
 
 On a terminal receiving project data, tap a row in **Projects** to enter its **Overview**. **Infra**, **Delivery** and **Events** stay on that project. Tap the project name to switch projects in the same section, or **&lt; Projects** to return home. **System overview** opens the saved aggregate layout. The simulator also accepts Tab and Enter. For a local LIVE exercise, follow the [demo guide](docs/demo.md).
 
+The gear beside the mode opens **Device**, even when the service is offline. It shows link status, snapshot age when available, terminal version, uptime and free memory. **Quiet** halves the selected backlight level without suppressing alerts. **Back** returns to the same view. The simulator previews the settings and reports free LVGL memory. See [device controls](docs/hardware.md#device-controls) for the ESP32.
+
 ## Run the service
 
 With rustup and OpenSSL 3 installed, start the dashboard and open [the local editor](http://127.0.0.1:8099).

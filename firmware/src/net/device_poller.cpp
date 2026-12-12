@@ -226,7 +226,7 @@ void DevicePoller::run() {
   while (true) {
     PollEvent event;
     if (!waitForWifi(storage_->config)) {
-      event.kind = PollEventKind::offline;
+      event.kind = PollEventKind::wifi_unavailable;
     } else if (!ensureTrustedClock(storage_->config)) {
       event.kind = PollEventKind::clock_invalid;
     } else {
