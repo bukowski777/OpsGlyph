@@ -1,6 +1,7 @@
 #include "model/demo_replay.hpp"
 #include "model/display_settings.hpp"
 #include "model/snapshot.hpp"
+#include "net/poll_result.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +38,34 @@ std::string replace(std::string json, std::string_view from, std::string_view to
     check(position != std::string::npos, "Test mutation did not match the fixture");
     json.replace(position, from.size(), to);
     return json;
+}
+
+void check_poll_retry() {
+    using Kind = opsglyph::PollEventKind;
+    for (auto first : {Kind::body_timeout, Kind::body_incomplete, Kind::transport_interrupted}) {
+        for (auto second : {Kind::updated, Kind::body_timeout, Kind::body_incomplete,
+                            Kind::offline, Kind::transport_interrupted, Kind::body_too_large,
+                            Kind::response_rejected}) {
+            unsigned calls = 0;
+            const auto result = opsglyph::pollWithRetry([&](bool force_full) {
+                check(force_full == (calls != 0), "Only the retry must force a full response");
+                return calls++ == 0 ? first : second;
+            });
+            check(calls == 2, "A transient poll failure must trigger exactly one immediate retry");
+            check(result.kind == second && result.retry_reason == first,
+                  "Only the final outcome should reach the display, retaining the retry reason");
+        }
+    }
+    for (auto first : {Kind::updated, Kind::not_modified, Kind::offline, Kind::body_too_large,
+                       Kind::response_rejected, Kind::wifi_unavailable, Kind::clock_invalid}) {
+        unsigned calls = 0;
+        const auto result = opsglyph::pollWithRetry([&](bool force_full) {
+            check(!force_full, "Unexpected unconditional request");
+            ++calls;
+            return first;
+        });
+        check(calls == 1 && result.kind == first && !result.retry_reason, "Unexpected retry");
+    }
 }
 
 void check_demo_replay(const opsglyph::DemoReplay::Fixtures& fixtures, std::string_view live) {
@@ -110,6 +139,7 @@ int main(int argc, char** argv) {
     try {
         check(argc == 2, "Expected the fixture directory");
         check_display_settings();
+        check_poll_retry();
         const auto healthy = fixture(argv[1], "healthy");
         const auto incident = fixture(argv[1], "incident");
         const auto recovered = fixture(argv[1], "recovered");

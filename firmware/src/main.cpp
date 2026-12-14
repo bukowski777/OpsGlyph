@@ -23,7 +23,7 @@ namespace {
 
 constexpr int32_t kDisplayWidth = 480;
 constexpr int32_t kDisplayHeight = 320;
-constexpr int32_t kRenderLines = 32;
+constexpr int32_t kRenderLines = 20;
 constexpr uint32_t kSpiWriteHz = 10'000'000;
 constexpr uint32_t kI2cHz = 100'000;
 
@@ -319,7 +319,7 @@ void startLvgl(const opsglyph::Snapshot* demoSnapshot = nullptr) {
     return;
   }
 
-  Serial.println("MODE entering=lvgl render=partial buffer_lines=32");
+  Serial.printf("MODE entering=lvgl render=partial buffer_lines=%ld\n", static_cast<long>(kRenderLines));
   if (renderBuffer == nullptr) {
     renderBuffer = static_cast<uint16_t*>(heap_caps_malloc(
         kDisplayWidth * kRenderLines * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -426,7 +426,13 @@ void consumeNetwork(uint64_t nowMs) {
     return;
   }
 
-  switch (event.kind) {
+  if (event.result.retry_reason) {
+    const auto reason = *event.result.retry_reason;
+    Serial.printf("NETWORK retry=1 reason=%s\n",
+                  reason == opsglyph::PollEventKind::transport_interrupted ? "connection" :
+                  reason == opsglyph::PollEventKind::body_timeout ? "body-timeout" : "body-incomplete");
+  }
+  switch (event.result.kind) {
     case opsglyph::PollEventKind::updated:
       linkIssue = opsglyph::LinkIssue::none;
       networkState.accept_snapshot(event.snapshot, event.received_ms, event.project_age_s);
@@ -449,16 +455,22 @@ void consumeNetwork(uint64_t nowMs) {
       networkState.mark_offline();
       Serial.println("NETWORK state=offline reason=clock-invalid");
       break;
-    case opsglyph::PollEventKind::body_rejected:
+    case opsglyph::PollEventKind::body_timeout:
+    case opsglyph::PollEventKind::body_incomplete:
+    case opsglyph::PollEventKind::body_too_large:
       linkIssue = opsglyph::LinkIssue::body;
       networkState.mark_offline();
-      Serial.println("NETWORK state=offline reason=body-rejected");
+      Serial.printf("NETWORK state=offline reason=%s\n",
+                    event.result.kind == opsglyph::PollEventKind::body_timeout ? "body-timeout" :
+                    event.result.kind == opsglyph::PollEventKind::body_incomplete ? "body-incomplete" :
+                                                                                 "body-too-large");
       break;
     case opsglyph::PollEventKind::response_rejected:
       linkIssue = opsglyph::LinkIssue::response;
       networkState.mark_offline();
       Serial.println("NETWORK state=offline reason=response-rejected");
       break;
+    case opsglyph::PollEventKind::transport_interrupted:
     case opsglyph::PollEventKind::offline:
       linkIssue = opsglyph::LinkIssue::transport;
       networkState.mark_offline();

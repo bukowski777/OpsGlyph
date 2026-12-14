@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model/snapshot.hpp"
+#include "net/poll_result.hpp"
 #include "net/provisioning.hpp"
 
 #include <freertos/FreeRTOS.h>
@@ -12,18 +13,8 @@
 
 namespace opsglyph {
 
-enum class PollEventKind : std::uint8_t {
-  updated,
-  not_modified,
-  offline,
-  wifi_unavailable,
-  clock_invalid,
-  body_rejected,
-  response_rejected,
-};
-
 struct PollEvent {
-  PollEventKind kind = PollEventKind::offline;
+  PollResult result;
   Snapshot snapshot{};
   std::uint64_t received_ms = 0;
   std::uint64_t project_age_s = 0;
