@@ -54,7 +54,7 @@ With rustup and OpenSSL 3 installed, start the local dashboard.
 ./scripts/dev dashboard
 ```
 
-Open [127.0.0.1:8099](http://127.0.0.1:8099) to try the editor with DEMO data. For your own services, [configure LIVE sources and pair a display](docs/sources.md). Group sources into one to three projects, choose which checks each project requires and arrange the system overview.
+Open [127.0.0.1:8099](http://127.0.0.1:8099) to try the editor with DEMO data. Choose **Layout** to reorder the dashboard blocks and preview the two-column system overview. For your own services, [configure LIVE sources and pair a display](docs/sources.md). Group sources into one to three projects and choose which checks each project requires.
 
 ## Install on hardware
 

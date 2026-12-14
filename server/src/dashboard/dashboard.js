@@ -111,31 +111,55 @@ function cardShell(block, status, severity = "unknown") {
   const historical = state.snapshotError && state.snapshot;
   card.dataset.severity = historical ? "unknown" : severity;
   const heading = element("div", "card-heading");
-  heading.append(
-    element("h2", "", t(BLOCKS.find((item) => item.id === block)?.title || block)),
-    element("span", "card-status", historical ? t("Last reading") : status),
-  );
+  heading.append(element("h2", "", t(BLOCKS.find((item) => item.id === block)?.title || block)));
+  if (historical || status) heading.append(element("span", "card-status", historical ? t("Last reading") : status));
   card.append(heading);
   return card;
+}
+
+function confirmedIncidents(snapshot) {
+  if (state.snapshotError) return [];
+  return snapshot.incidents.filter(incident => snapshot.targets.some(target =>
+    target.id === incident.target_id && target.freshness === "fresh" &&
+    (target.health === "critical" || (target.health === "warning" && incident.severity === "warning"))));
+}
+
+function healthLabel(value) {
+  return t(({ ok: "Healthy", warning: "Attention", critical: "Incident", disabled: "Paused" })[value] || "Unknown");
+}
+
+function glyphIcon(glyph) {
+  const icon = document.querySelector("#glyph-template").content.firstElementChild.cloneNode(true);
+  const path = icon.querySelector("path");
+  if (glyph === "grid") path.setAttribute("d", "M0 2H29V19H0ZM14 2V19");
+  if (glyph === "focus") path.setAttribute("d", "M0 10L14 0L29 10L14 20Z");
+  return icon;
 }
 
 function renderHealth(snapshot) {
   const summary = snapshot?.summary;
   const host = snapshot?.targets?.find((target) => target.kind === "host");
-  const health = state.snapshotError ? "unknown" : summary?.health || "unknown";
-  const card = cardShell("health", snapshot ? t(text(health, "Unknown")) : t("No data"), health);
+  const verified = summary?.total > 0 && summary.fresh === summary.total &&
+    snapshot.targets.every(target => target.freshness === "fresh" && target.health === "ok");
+  const health = state.snapshotError || (summary?.health === "ok" && !verified)
+    ? "unknown" : summary?.health || "unknown";
+  const card = cardShell("health", "", health);
   if (!snapshot || !summary) {
     card.append(noData(t("Waiting for a snapshot"), t("Health will appear with the first snapshot.")));
     return card;
   }
 
   const reading = element("div", "primary-reading");
-  reading.append(element("strong", "health-word", summary.total || state.snapshotError ? t(text(health)) : t("Not configured")), element("span", "overall", t("Overall")));
+  reading.append(element("strong", "health-word", summary.total || state.snapshotError ? healthLabel(health) : t("Not configured")));
+  reading.firstChild.prepend(glyphIcon("pulse"));
+  const signal = confirmedIncidents(snapshot).find(incident => incident.severity === health);
+  if (signal) reading.append(element("span", "signal-title", signal.title));
   card.append(reading);
 
   if (host?.metrics) {
+    const hostData = element("div", "host-data");
     if (state.snapshotError || host.freshness !== "fresh" || host.health === "unknown") {
-      card.append(element("small", "card-footer", `${t("Last reading")} · ${dateLabel(host.observed_at, true)}`));
+      hostData.append(element("small", "card-footer", `${t("Last reading")} · ${dateLabel(host.observed_at, true)}`));
     }
     const metrics = element("div", "metric-strip");
     [
@@ -147,7 +171,8 @@ function renderHealth(snapshot) {
       metric.append(element("span", "", label), element("strong", "", value == null ? t("No data") : `${value}${suffix}`));
       metrics.append(metric);
     });
-    card.append(metrics);
+    hostData.append(metrics);
+    card.append(hostData);
   } else {
     card.append(noData(t("Host metrics unavailable"), t("The snapshot does not contain a host target.")));
   }
@@ -167,7 +192,7 @@ function currentHttpReason(target) {
 
 function renderSources(snapshot) {
   const summary = snapshot?.summary;
-  const card = cardShell("sources", snapshot ? `${text(summary?.fresh, "—")} ${t("fresh")}` : t("No data"), summary?.health || "unknown");
+  const card = cardShell("sources", "");
   if (!snapshot || !summary) {
     card.append(noData(t("Waiting for sources"), t("Freshness will appear with the first snapshot.")));
     return card;
@@ -175,7 +200,7 @@ function renderSources(snapshot) {
 
   const reading = element("div", "primary-reading");
   const fresh = state.snapshotError ? "—" : text(summary.fresh, "—");
-  reading.append(element("strong", "", `${fresh}/${text(summary.total, "—")}`), element("span", "", t("fresh sources")));
+  reading.append(element("strong", "", `${fresh}/${text(summary.total, "—")}`), element("span", "", t("fresh")));
   card.append(reading);
 
   const list = element("ul", "source-list");
@@ -188,8 +213,11 @@ function renderSources(snapshot) {
     const reason = currentHttpReason(target);
     copy.append(element("strong", "", text(target.name)), element("small", "", `${reason || text(target.kind)} · ${t("checked")} ${dateLabel(target.observed_at)}${lastSuccess}`));
     const observed = state.snapshotError ? "unknown" : target.freshness || "unknown";
-    const freshness = element("span", "freshness", t(observed));
-    freshness.dataset.state = observed;
+    const health = observed === "fresh" ? target.health : "unknown";
+    const freshness = element("span", "freshness");
+    freshness.dataset.state = health;
+    freshness.append(element("strong", "", health === "ok" ? t("Healthy") : t(health)));
+    if (observed !== "unknown") freshness.append(element("small", "", t(observed)));
     row.append(copy, freshness);
     list.append(row);
   });
@@ -203,8 +231,8 @@ function renderLatency(snapshot) {
   const current = !state.snapshotError && target?.freshness === "fresh" && target.health !== "unknown";
   const failed = current && ["critical", "warning"].includes(target.health);
   const reason = currentHttpReason(target);
-  const status = latency == null ? reason || t(failed ? "Check failed" : "Unavailable") : `${latency} ms`;
-  const badge = !target ? t("No data") : current || reason ? status : t("Last reading");
+  const status = reason || t(failed ? "Check failed" : "Unavailable");
+  const badge = target && !current ? t("Last reading") : "";
   const card = cardShell("latency", badge, current ? target.health : "unknown");
   if (!snapshot || !target) {
     card.append(noData(t("Waiting for Web API"), t("Latency will appear when an HTTP target is present.")));
@@ -218,42 +246,42 @@ function renderLatency(snapshot) {
   );
   card.append(reading);
 
+  const trend = element("div", "trend");
   const points = Array.isArray(target.sparkline) ? target.sparkline.filter((value) => Number.isFinite(value)) : [];
   if (points.length) {
-    const sparkline = element("div", "sparkline");
-    sparkline.setAttribute("role", "img");
+    const sparkline = document.querySelector("#trend-template").content.firstElementChild.cloneNode(true);
     sparkline.setAttribute("aria-label", `${t("Web API latency")}: ${points.join(", ")} ${t("milliseconds")}`);
     const max = Math.max(...points, 1);
-    points.forEach((value) => {
-      const bar = element("span", "");
-      const level = Math.max(1, Math.ceil((value / max) * 10));
-      bar.classList.add(`level-${level}`);
-      sparkline.append(bar);
+    const samples = points.map((value, index) => {
+      const x = points.length === 1 ? 300 : index * 300 / (points.length - 1);
+      return `${x},${56 - value * 52 / max}`;
     });
-    card.append(sparkline);
+    sparkline.querySelector("polyline").setAttribute("points", samples.join(" "));
+    sparkline.querySelector("circle").setAttribute("cy", 56 - points.at(-1) * 52 / max);
+    trend.append(sparkline);
   } else {
-    card.append(noData(t("No latency trend"), t("The snapshot contains no sparkline samples.")));
+    trend.append(noData(t("No latency trend"), t("The snapshot contains no sparkline samples.")));
   }
 
   const footer = element("div", "card-footer");
   const freshness = current ? t("fresh") : dateLabel(target.observed_at, true);
-  footer.append(element("span", "", text(target.name)), element("strong", "", freshness));
-  card.append(footer);
+  footer.append(element("span", "", text(target.name)));
+  if (points.length) footer.append(element("span", "", `${t("Peak")} ${Math.max(...points)} ms`));
+  footer.append(element("strong", "", freshness));
+  trend.append(footer);
+  card.append(trend);
   return card;
 }
 
 function renderIncidents(snapshot) {
   const count = snapshot?.summary?.open_incidents;
   const incidents = Array.isArray(snapshot?.incidents) ? snapshot.incidents : [];
-  const confirmed = incidents.filter(incident => !state.snapshotError && snapshot.targets.some(target =>
-    target.id === incident.target_id && target.freshness === "fresh" &&
-    (target.health === "critical" || (target.health === "warning" && incident.severity === "warning"))));
+  const confirmed = snapshot ? confirmedIncidents(snapshot) : [];
   const complete = snapshot?.summary?.total > 0 && snapshot.summary.fresh === snapshot.summary.total;
   const historical = state.snapshotError || (count > 0 ? confirmed.length < count : !complete);
   const severity = confirmed.some(incident => incident.severity === "critical") ? "critical"
     : confirmed.length ? "warning" : count === 0 && !historical ? "ok" : "unknown";
-  const status = historical ? t("Last reading") : `${text(count, "—")} ${t("open")}`;
-  const card = cardShell("incidents", snapshot ? status : t("No data"), severity);
+  const card = cardShell("incidents", "", severity);
   if (!snapshot) {
     card.append(noData(t("Waiting for incidents"), t("Incident state will appear with the first snapshot.")));
     return card;
@@ -279,9 +307,9 @@ function renderIncidents(snapshot) {
     const dot = element("span", "incident-severity");
     const current = confirmed.includes(incident);
     dot.dataset.state = current ? incident.severity : "unknown";
-    dot.setAttribute("aria-label", current ? t(text(incident.severity, "unknown")) : t("Earlier report"));
+    dot.setAttribute("aria-hidden", "true");
     const copy = element("div", "");
-    const source = current ? text(incident.target_id) : `${t("Earlier report")} · ${text(incident.target_id)}`;
+    const source = current ? `${t(incident.severity)} · ${text(incident.target_id)}` : `${t("Earlier report")} · ${text(incident.target_id)}`;
     copy.append(element("strong", "", text(incident.title)), element("small", "", source));
     row.append(dot, copy, element("span", "incident-time", dateLabel(incident.opened_at)));
     list.append(row);
@@ -331,7 +359,7 @@ function renderDelivery(snapshot) {
       copy.append(link);
     }
     const tag = element("span", "freshness", status);
-    tag.dataset.state = state.snapshotError ? "unknown" : issue ? "unavailable" : target.freshness || "unknown";
+    tag.dataset.state = current ? target.health : "unknown";
     row.append(copy, tag);
     list.append(row);
   }
@@ -388,7 +416,9 @@ function updateEditorState() {
 
 function renderBlockEditor() {
   const fragment = document.createDocumentFragment();
-  BLOCKS.forEach((block) => {
+  const ordered = state.draft.map(id => BLOCKS.find(block => block.id === id));
+  const unselected = BLOCKS.filter(block => !state.draft.includes(block.id));
+  [...ordered, ...unselected].forEach((block) => {
     const node = elements.blockTemplate.content.firstElementChild.cloneNode(true);
     const checkbox = node.querySelector("input");
     const selectedIndex = state.draft.indexOf(block.id);
@@ -434,7 +464,8 @@ function moveBlock(id, direction) {
   if (!state.conflict) clearFeedback();
   renderConfiguration();
   const moved = elements.blockList.querySelector(`input[data-block-id="${id}"]`);
-  moved?.focus();
+  const button = moved.closest(".block-control").querySelector(direction < 0 ? ".move-up" : ".move-down");
+  (button.disabled ? moved : button).focus();
 }
 
 function renderConfiguration() {
@@ -570,17 +601,20 @@ function renderSnapshotStatus() {
   const status = state.snapshotError ? "error" : snapshot ? "online" : "connecting";
   let detail = "Connecting";
   if (state.snapshotError) detail = snapshot ? "Update failed · last good reading" : "Snapshot unavailable";
-  else if (snapshot) detail = demo ? "Live DEMO replay" : "Live monitoring";
+  else if (snapshot) detail = demo ? "DEMO replay" : "Live monitoring";
   elements.connection.dataset.state = status;
-  elements.connection.querySelector("span:last-child").textContent = t(detail);
+  const mode = state.snapshotError && snapshot ? `${snapshot.mode.toUpperCase()} · ` : "";
+  elements.connection.querySelector("span:last-child").textContent = mode + t(detail);
   for (const label of elements.snapshotLabels) {
     label.hidden = !snapshot;
     label.textContent = snapshot ? snapshot.mode.toUpperCase() : "";
   }
   elements.snapshotProfile.textContent = snapshot
     ? t(demo ? "Synthetic operations replay" : "Configured sources") : t("Waiting for data");
+  const elapsed = snapshot?.mode === "live" ? Math.floor((Date.now() - Date.parse(snapshot.generated_at)) / 1000) : NaN;
+  const age = Number.isFinite(elapsed) && elapsed >= 0 ? ` · ${t("Age")} ${elapsed} s` : "";
   elements.readingTime.textContent = snapshot
-    ? `${dateLabel(snapshot.generated_at, true)} · ${i18n.locale === "fr" ? "séquence" : "sequence"} ${text(snapshot.sequence, "—")}`
+    ? `${dateLabel(snapshot.generated_at, true)} · ${i18n.locale === "fr" ? "séquence" : "sequence"} ${text(snapshot.sequence, "—")}${age}`
     : t(state.snapshotError ? "No snapshot received" : "Waiting for data");
 }
 
@@ -596,7 +630,10 @@ async function pollSnapshot() {
         state.snapshotEtag = null;
         throw new Error(t("Snapshot is not a supported v1 document"));
       }
-      if (!state.snapshotError) return;
+      if (!state.snapshotError) {
+        if (state.snapshot.mode === "live") renderSnapshotStatus();
+        return;
+      }
     } else {
       if (!response.ok) throw new Error(`${t("Snapshot returned")} ${response.status}`);
       const snapshot = response.data;
@@ -627,7 +664,7 @@ async function pollSnapshot() {
   }
 }
 
-function syncView() {
+function syncView(event) {
   const hash = window.location.hash.slice(1);
   const view = ["configure", "projects", "sources", "devices"].includes(hash) ? hash : "dashboard";
   elements.dashboardView.hidden = view !== "dashboard";
@@ -640,6 +677,10 @@ function syncView() {
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
+  if (event?.type === "hashchange") {
+    document.querySelector("#workspace").focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
   document.title = t({ configure: "Configure dashboard · OpsGlyph", projects: "Projects · OpsGlyph", sources: "HTTP sources · OpsGlyph", devices: "Paired devices · OpsGlyph" }[view] || "OpsGlyph console");
 }
 
@@ -656,6 +697,10 @@ function localizeDashboard() {
   renderConfiguration();
 }
 
+document.querySelector(".skip-link").addEventListener("click", event => {
+  event.preventDefault();
+  document.querySelector("#workspace").focus();
+});
 elements.saveLayout.addEventListener("click", saveLayout);
 elements.discardLayout.addEventListener("click", discardLayout);
 elements.reloadLayout.addEventListener("click", () => readLayout({ preserveDraft: Boolean(state.saved) }));

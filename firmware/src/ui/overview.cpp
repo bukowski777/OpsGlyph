@@ -320,6 +320,7 @@ lv_obj_t* Overview::button(lv_obj_t* parent, int x, int y, int width, int height
     auto* button = lv_button_create(parent);
     lv_obj_set_pos(button, x, y);
     lv_obj_set_size(button, width, height);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(button, lv_color_hex(surface), 0);
     lv_obj_set_style_bg_color(button, lv_color_hex(raised_surface), LV_STATE_PRESSED);
     lv_obj_set_style_radius(button, 10, 0);
@@ -366,8 +367,9 @@ void Overview::create_project_views(lv_obj_t* root) {
     }
 
     lv_obj_add_event_cb(project_rows_[0].button, draw_http_attempts, LV_EVENT_DRAW_MAIN, this);
-    system_entry_ = button(project_list_, margin, 178, 456, 34, open_project_view);
-    label(system_entry_, 14, 8, "System overview", &lv_font_montserrat_14);
+    system_entry_ = button(project_list_, margin, 174, 456, 44, open_project_view);
+    lv_obj_set_style_bg_color(system_entry_, lv_color_hex(background), 0);
+    label(system_entry_, 14, 12, "System overview", &lv_font_montserrat_14, activity);
 }
 
 void Overview::open_project_view(lv_event_t* event) {
@@ -460,15 +462,17 @@ void Overview::show_projects() {
         lv_obj_set_height(row.button, row_height);
         lv_obj_set_clickable(row.button, true);
         lv_obj_remove_state(row.button, LV_STATE_DISABLED);
+        lv_obj_set_style_border_width(row.button, 1, 0);
         lv_obj_set_y(row.glyph, spacious ? 19 : 9);
         lv_obj_set_pos(row.name, 53, spacious ? 8 : 4);
         lv_obj_set_style_text_font(row.name, spacious ? &lv_font_montserrat_20 : &lv_font_montserrat_14, 0);
         truncate(row.name, 250);
         lv_obj_set_pos(row.detail, 53, spacious ? 35 : 21);
+        truncate(row.detail, 250);
         lv_obj_set_style_text_align(row.detail, LV_TEXT_ALIGN_LEFT, 0);
         const auto* detail = project.source.front() ? project.source.data() :
                              tone.color == healthy ? "No active signals" : "Status unverified";
-        lv_label_set_text_static(row.detail, detail);
+        lv_label_set_text(row.detail, detail);
         lv_obj_set_pos(row.health, 310, spacious ? 21 : 11);
         lv_obj_set_style_text_font(row.health, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_align(row.health, LV_TEXT_ALIGN_RIGHT, 0);
@@ -543,6 +547,7 @@ void Overview::show_project_screen() {
         lv_obj_set_height(row.button, height);
         next_y += height + (strip ? 21 : 8);
         lv_obj_set_clickable(row.button, index != max_projects);
+        lv_obj_set_style_border_width(row.button, index == max_projects ? 0 : 1, 0);
         if (index == max_projects) lv_obj_add_state(row.button, LV_STATE_DISABLED);
         else lv_obj_remove_state(row.button, LV_STATE_DISABLED);
         lv_obj_set_y(row.glyph, hero ? 28 : 15);
@@ -942,7 +947,8 @@ void Overview::select(View view) {
     project_selector_open_ = false;
     for (std::size_t index = 0; index < nav_.size(); ++index) {
         const auto active = index == static_cast<std::size_t>(view);
-        lv_obj_set_style_bg_color(nav_[index], lv_color_hex(active ? raised_surface : surface), 0);
+        lv_obj_set_style_bg_color(nav_[index], lv_color_hex(active ? raised_surface : background), 0);
+        lv_obj_set_style_border_width(nav_[index], active ? 2 : 1, 0);
         lv_obj_set_style_border_color(nav_[index], lv_color_hex(active ? activity : border), 0);
     }
     show_selected();

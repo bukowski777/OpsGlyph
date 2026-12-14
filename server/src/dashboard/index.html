@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark">
-    <meta name="theme-color" content="#080f19">
+    <meta name="theme-color" content="#111820">
     <meta name="opsglyph-intent" content="{{csrf}}">
     <title>OpsGlyph console</title>
     <link rel="stylesheet" href="./dashboard.css">
@@ -28,7 +28,7 @@
 
       <nav class="view-switcher" aria-label="Console views">
         <a class="view-link" data-view-link="dashboard" href="#">Dashboard</a>
-        <a class="view-link" data-view-link="configure" href="#configure">Configure dashboard</a>
+        <a class="view-link" data-view-link="configure" href="#configure">Layout</a>
         <a class="view-link" data-view-link="projects" href="#projects">Projects</a>
         <a class="view-link" data-view-link="sources" href="#sources">Sources</a>
         <a class="view-link" data-view-link="devices" href="#devices">Devices</a>
@@ -50,8 +50,8 @@
       <section class="view dashboard-view" id="dashboard-view" aria-labelledby="dashboard-heading">
         <div class="view-heading dashboard-heading">
           <div>
-            <p class="context-line"><span class="demo-tag" data-snapshot-mode hidden></span> <span id="snapshot-profile">Waiting for data</span></p>
             <h1 id="dashboard-heading">Operations dashboard</h1>
+            <p class="context-line"><span class="demo-tag" data-snapshot-mode hidden></span> <span id="snapshot-profile">Waiting for data</span></p>
           </div>
           <div class="reading-meta">
             <span>Last reading</span>
@@ -62,7 +62,7 @@
         <div id="saved-dashboard" class="dashboard-grid" aria-live="polite"></div>
         <div id="dashboard-empty" class="empty-state" hidden>
           <strong>No blocks selected</strong>
-          <p>Open Configure dashboard to choose what this view shows.</p>
+          <p>Open Layout to choose what this view shows.</p>
           <a href="#configure">Configure dashboard</a>
         </div>
       </section>
@@ -112,7 +112,7 @@
                   <span>OpsGlyph</span>
                   <span class="preview-demo" data-snapshot-mode hidden></span>
                 </div>
-                <div id="layout-preview" class="dashboard-grid preview-grid" aria-label="Dashboard layout preview"></div>
+                <div id="layout-preview" role="group" class="dashboard-grid preview-grid" aria-label="Dashboard layout preview"></div>
                 <div id="preview-empty" class="preview-empty" hidden>Select at least one block</div>
               </div>
             </div>
@@ -122,7 +122,6 @@
       <section class="view projects-view" id="projects-view" aria-labelledby="projects-heading" hidden>
         <div class="view-heading configure-heading">
           <div>
-            <p class="context-line"><span class="demo-tag">LOCAL</span> Project map</p>
             <h1 id="projects-heading">Projects</h1>
             <p class="heading-copy">Name one to three stable projects, choose a distinct Glyph, and decide which observations are required.</p>
           </div>
@@ -152,15 +151,15 @@
       <section class="view sources-view" id="sources-view" aria-labelledby="sources-heading" hidden>
         <div class="view-heading configure-heading">
           <div>
-            <p class="context-line"><span class="demo-tag" id="sources-mode">LOADING</span> HTTP checks</p>
             <h1 id="sources-heading">HTTP sources</h1>
+            <p class="context-line"><span class="demo-tag" id="sources-mode">LOADING</span> HTTP checks</p>
             <p class="heading-copy">Monitor operator-approved destinations. Credentials are configured outside this page and are never accepted here.</p>
           </div>
           <div class="edit-state" id="source-count">Loading sources</div>
         </div>
         <p class="mode-notice" id="sources-notice" role="status" aria-live="polite">Loading source configuration…</p>
         <div class="sources-shell">
-          <form class="block-editor source-form" id="source-form">
+          <form class="block-editor source-form" id="source-form" hidden>
             <h2 id="source-form-heading">Add HTTP source</h2>
             <div class="source-fields">
               <label>Source ID<input id="source-id" name="id" type="text" maxlength="64" pattern="[-A-Za-z0-9._]+" autocomplete="off" required></label>
@@ -195,14 +194,16 @@
           <section class="block-editor source-list-panel" aria-labelledby="source-list-heading">
             <div class="section-heading"><h2 id="source-list-heading">Configured checks</h2></div>
             <ul class="source-admin-list" id="source-admin-list"></ul>
+            <p class="source-admin-empty" id="demo-sources-help" hidden>To add checks, start OpsGlyph with a LIVE source configuration and approved addresses.</p>
           </section>
         </div>
       </section>
       <section class="view devices-view" id="devices-view" aria-labelledby="devices-heading" hidden>
-        <div class="view-heading"><h1 id="devices-heading">Paired devices</h1></div>
+        <h1 id="devices-heading">Paired devices</h1>
+        <p class="heading-copy" id="pairing-help">Have the display ready for USB setup. Save the token when you pair it. It appears only once.</p>
         <form class="block-editor pairing-form" id="pair-device">
           <label for="device-name">Device name</label>
-          <input id="device-name" type="text" name="name" maxlength="48" required autocomplete="off">
+          <input id="device-name" aria-describedby="pairing-help" type="text" name="name" maxlength="48" required autocomplete="off">
           <button type="submit" class="primary-button">Pair device</button>
         </form>
         <p id="device-feedback" role="status" aria-live="polite"></p>
@@ -218,6 +219,19 @@
         <ul class="block-editor device-list" id="paired-devices"></ul>
       </section>
     </main>
+
+    <template id="trend-template">
+      <svg class="sparkline" role="img" viewBox="0 0 300 60" preserveAspectRatio="none">
+        <polyline vector-effect="non-scaling-stroke" />
+        <circle cx="300" r="2.5" />
+      </svg>
+    </template>
+
+    <template id="glyph-template">
+      <svg class="glyph" viewBox="-2 -2 33 24" aria-hidden="true">
+        <path d="M0 10H6L11 3L17 18L23 8H29"/>
+      </svg>
+    </template>
 
     <template id="block-control-template">
       <article class="block-control">

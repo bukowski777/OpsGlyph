@@ -24,7 +24,7 @@ The build produces `.build/home-assistant/opsglyph-demo-arm64.tar.gz` and its `.
 
 2. With authorized access to the existing Home Assistant local apps folder, copy the `opsglyph_demo` directory into `local_apps` via Samba or `/local_apps` through the Terminal & SSH app. [Home Assistant local app guide](https://contributors.home-assistant.io/apps/first-app/)
 3. In **Settings → Apps → Install app**, use the menu to check for updates. Find **OpsGlyph** under **Local apps**, install it and start it manually. For an existing installation, retain the previous app directory and a Supervisor app backup before updating the same slug. In DEMO, the log announces `OpsGlyph DEMO listening on https://localhost:8443` inside the container. [App startup settings](https://contributors.home-assistant.io/apps/reference/configuration/#information-and-behavior)
-4. Open **Open Web UI**, select **Configure dashboard**, choose and order the blocks, then select **Save changes**. Reload the page and restart the app to verify that the saved dashboard returns. The layout lives in `/data/opsglyph/dashboard.sqlite3`.
+4. Open **Open Web UI**, select **Layout**, choose and order the blocks, then select **Save changes**. Reload the page and restart the app to verify that the saved dashboard returns. The layout lives in `/data/opsglyph/dashboard.sqlite3`.
 5. On the Pi 3B, record Home Assistant's RAM and CPU before starting the app and during a representative period with both services active. Watch for Home Assistant restarts or errors. Use the observed headroom to decide whether to enable automatic startup.
 6. To end the trial, use **Stop** in the app controls. Make an app backup before using **Uninstall** if you need to preserve the saved layout.
 

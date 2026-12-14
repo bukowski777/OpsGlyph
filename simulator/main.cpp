@@ -756,6 +756,13 @@ void capture(lv_display_t* display, Scene& scene, const fs::path& fixtures, cons
     rendered("Incident");
     rendered("Unknown");
     save("projects");
+    lv_area_t system_entry{}, last_project{}, list_area{};
+    lv_obj_get_coords(lv_obj_get_parent(rendered("System overview")), &system_entry);
+    lv_obj_get_coords(lv_obj_get_parent(rendered("Projects")), &list_area);
+    lv_obj_get_coords(lv_obj_get_parent(rendered("DEMO Storefront")), &last_project);
+    require(system_entry.y2 - system_entry.y1 + 1 >= 40 && system_entry.y2 <= list_area.y2 &&
+                system_entry.y1 > last_project.y2,
+            "System overview needs a separate, fully visible 40 px touch target");
     tap_label("DEMO Infrastructure");
     rendered("DEMO Infrastructure");
     rendered("Overview");

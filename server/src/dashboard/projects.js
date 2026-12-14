@@ -61,13 +61,16 @@ function renderProjectIdentity() {
   projectState.draft.forEach((project, index) => {
     const card = element("article", "project-card");
     const header = element("div", "project-card-heading");
-    header.append(element("strong", "", `${projectText("Project")} ${index + 1}`));
+    const identity = element("strong", "", `${projectText("Project")} ${index + 1}`);
+    identity.prepend(glyphIcon(project.glyph));
+    header.append(identity);
     const remove = element("button", "text-button", projectText("Remove"));
     remove.type = "button";
     remove.disabled = projectState.busy || projectState.draft.length === 1;
     remove.addEventListener("click", () => {
       projectState.draft.splice(index, 1);
       renderProjects();
+      addProject.focus();
     });
     header.append(remove);
 
@@ -90,7 +93,12 @@ function renderProjectIdentity() {
     name.required = true;
     name.value = project.name;
     name.disabled = projectState.busy;
-    name.addEventListener("input", () => { project.name = name.value; });
+    name.addEventListener("input", () => {
+      project.name = name.value;
+      for (const owner of projectSourceList.querySelectorAll('[data-project-focus^="owner:"]')) {
+        owner.options[index + 1].textContent = project.name || project.id || identity.textContent;
+      }
+    });
     nameLabel.append(name);
 
     const glyphLabel = element("label", "", projectText("Glyph"));
@@ -102,7 +110,10 @@ function renderProjectIdentity() {
       option.selected = project.glyph === value;
       glyph.append(option);
     }
-    glyph.addEventListener("change", () => { project.glyph = glyph.value; });
+    glyph.addEventListener("change", () => {
+      project.glyph = glyph.value;
+      identity.firstElementChild.replaceWith(glyphIcon(glyph.value));
+    });
     glyphLabel.append(glyph);
     fields.append(idLabel, nameLabel, glyphLabel);
     card.append(header, fields);
@@ -115,7 +126,11 @@ function renderProjectSources() {
   projectSourceList.replaceChildren();
   const catalog = projectSourceCatalog();
   if (!catalog.length) {
-    projectSourceList.append(element("p", "source-admin-empty", projectText("No sources are configured yet.")));
+    const empty = element("p", "source-admin-empty", projectText("No sources are configured yet."));
+    const link = element("a", "", projectText("HTTP sources"));
+    link.href = "#sources";
+    empty.append(" ", link);
+    projectSourceList.append(empty);
     return;
   }
   for (const source of catalog) {
@@ -281,6 +296,7 @@ addProject.addEventListener("click", () => {
   while (ids.has(`project-${number}`)) number += 1;
   projectState.draft.push({ id: `project-${number}`, name: `Project ${number}`, glyph, sources: [] });
   renderProjects();
+  projectList.lastElementChild.querySelector("input").focus();
 });
 discardProjects.addEventListener("click", async () => {
   if (!projectState.saved) return;

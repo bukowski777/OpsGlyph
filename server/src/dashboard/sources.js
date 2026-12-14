@@ -126,6 +126,7 @@ function renderSources() {
     : sourceText("HTTP source management is LIVE-only. DEMO remains an offline fixture replay.");
   sourceForm.inert = sourceBusy || !sourceState.editable;
   sourceForm.hidden = !sourceState.editable;
+  document.querySelector("#demo-sources-help").hidden = sourceState.editable;
   renderAddressOptions();
   sourceList.replaceChildren();
   if (!sourceState.sources.length) {
@@ -152,9 +153,14 @@ function renderSources() {
     const test = actionButton(sourceText("Test"), () => testSource(source, test));
     const edit = actionButton(sourceText("Edit"), () => editSource(source));
     const remove = actionButton(sourceText("Remove"), () => {
-      remove.textContent = sourceText("Confirm remove");
-      remove.replaceWith(actionButton(sourceText("Confirm remove"), () => removeSource(source.id)));
+      const confirm = actionButton(sourceText("Confirm remove"), () => removeSource(source.id));
+      confirm.setAttribute("aria-label", `${confirm.textContent} ${source.name}`);
+      remove.replaceWith(confirm);
+      confirm.focus();
     });
+    for (const button of [test, edit, remove]) {
+      button.setAttribute("aria-label", `${button.textContent} ${source.name}`);
+    }
     actions.append(test, edit, remove);
     item.append(copy, actions);
     sourceList.append(item);
