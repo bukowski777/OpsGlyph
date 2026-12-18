@@ -17,6 +17,10 @@
 
 **OpsGlyph puts service health on your desk.** A self-hosted Rust service checks HTTP endpoints, tracks host metrics and reads GitHub Actions results. An ESP32 touchscreen shows which project needs attention and why.
 
+<p align="center">
+  <a href="https://github.com/bukowski777/OpsGlyph/releases/latest"><img src="docs/brand/download.svg" width="238" height="44" alt="Download the latest OpsGlyph release"></a>
+</p>
+
 ## Try the simulator
 
 Run the ESP32 interface on your desktop without a board, account or API key.
@@ -57,6 +61,10 @@ With rustup and OpenSSL 3 installed, start the local dashboard.
 Open [127.0.0.1:8099](http://127.0.0.1:8099) to try the editor with DEMO data. Choose **Layout** to reorder the dashboard blocks and preview the two-column system overview. For your own services, [configure LIVE sources and pair a display](docs/sources.md). Group sources into one to three projects and choose which checks each project requires.
 
 ## Install on hardware
+
+The [latest release](https://github.com/bukowski777/OpsGlyph/releases/latest) includes the Linux ARM64 server, the Home Assistant OS ARM64 app package and `SHA256SUMS`. Build the ESP32 firmware from the matching source tag.
+
+**Version shown on the display.** [v0.4.3](https://github.com/bukowski777/OpsGlyph/releases/tag/v0.4.3) shipped the tested RC3 build unchanged. **Device** shows `0.4.3-rc.3` on this version. If you already run RC3, no reflash is needed.
 
 | Goal | Guide |
 | --- | --- |

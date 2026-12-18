@@ -6,9 +6,12 @@ build on another revision is not release evidence.
 ## Version and qualification
 
 Keep the Rust package version, Home Assistant app version, container label, tag,
-and release title aligned. Set `terminal_version` in
-[`overview.hpp`](firmware/src/ui/overview.hpp) to the exact candidate or release
-version before building both terminal targets. Use SemVer tags with a `v` prefix.
+and release title aligned. Use SemVer tags with a `v` prefix. Set
+`terminal_version` in [`overview.hpp`](firmware/src/ui/overview.hpp) to the
+exact build version before building both terminal targets. When promoting a
+candidate unchanged, keep its terminal label and document it in the release
+notes and installation guide. Changing the label requires a new build and
+qualification.
 
 1. Publish each `v0.4.3-rc.N` as a prerelease after backup, deployment, flash, and the
    initial authenticated smoke checks succeed on the named bench combination.
@@ -63,6 +66,8 @@ gates, upgrade steps, rollback steps, and artifact hashes. Identify synthetic
 fixtures and simulator captures as DEMO. Do not describe a release candidate as
 stable or claim hardware support from desktop simulation alone.
 
-Before making the repository public, remove private media from every published
-Git ref, review existing Actions logs, enable private vulnerability reporting,
-and protect `main` with the Rust, simulator, and firmware checks.
+Before making a repository public, remove private media from every published
+Git ref and review existing Actions logs. Keep private vulnerability reporting,
+secret scanning, push protection and Dependabot security alerts and updates
+enabled. Protect `main` with the GitHub Actions checks `Verify Rust server`,
+`Verify desktop simulator` and `Build ESP32 firmware`.
