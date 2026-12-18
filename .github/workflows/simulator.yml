@@ -14,15 +14,6 @@ on:
       - 'scripts/dev'
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/simulator.yml'
-      - 'simulator/**'
-      - 'firmware/src/model/**'
-      - 'firmware/src/ui/**'
-      - 'firmware/include/**'
-      - 'contracts/**'
-      - 'scripts/build'
-      - 'scripts/dev'
 
 permissions:
   contents: read
@@ -33,26 +24,43 @@ concurrency:
 
 jobs:
   check:
+    name: Verify desktop simulator
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      # Required PR checks must still report a result for unrelated files.
+      - name: Check the merge diff against the target branch
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet --no-renames HEAD^1 HEAD -- \
+              .github/workflows/simulator.yml simulator/ firmware/src/model/ firmware/src/ui/ firmware/include/ contracts/ \
+              scripts/build scripts/dev; then
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.scope.outputs.skip != 'true'
         with:
           version: '0.13.9'
           python-version: '3.12'
           enable-cache: false
       - name: Validate DEMO fixtures
+        if: steps.scope.outputs.skip != 'true'
         run: uv run --with 'jsonschema[format]==4.26.0' python contracts/validate.py
       - name: Install simulator dependencies
+        if: steps.scope.outputs.skip != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libsdl2-dev libcurl4-openssl-dev
       - name: Build Release simulator
+        if: steps.scope.outputs.skip != 'true'
         run: ./scripts/build simulator
       - name: Test the model and render DEMO frames
+        if: steps.scope.outputs.skip != 'true'
         env:
           SDL_VIDEODRIVER: dummy
         run: ctest --test-dir .build/simulator --output-on-failure --no-tests=error

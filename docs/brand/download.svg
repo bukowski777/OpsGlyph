@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="238" height="44" viewBox="0 0 238 44" role="img" aria-labelledby="title">
+  <title id="title">Download the latest OpsGlyph release</title>
+  <rect x=".5" y=".5" width="237" height="43" rx="10" fill="#72E2B2" stroke="#247A60"/>
+  <path d="M27 13v12m-5-5 5 5 5-5m-13 6v4h16v-4" fill="none" stroke="#111820" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="133" y="27" text-anchor="middle" fill="#111820" font-family="system-ui, sans-serif" font-size="14" font-weight="600">Download latest release</text>
+</svg>

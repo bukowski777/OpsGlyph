@@ -12,4 +12,6 @@ OpsGlyph is a single-tenant monitor for a trusted host and explicitly configured
 
 Device HTTPS defaults to loopback. In the Home Assistant LIVE profile, an administrator can enable paired access on one private IPv4 address. The [installation guide](docs/home-assistant.md) covers certificate rotation, access and shutdown. The [source guide](docs/sources.md) covers device revocation.
 
-Please report a suspected issue privately to the maintainer. Include the affected version, impact and redacted diagnostic evidence. Keep credentials, private keys and customer data out of reports.
+## Report a vulnerability
+
+[Submit a private security advisory](https://github.com/bukowski777/OpsGlyph/security/advisories/new) on GitHub. Include the affected version, impact and steps to reproduce with redacted diagnostic evidence. Keep credentials, private keys and customer data out of reports. Please avoid public issues or pull requests for security reports.

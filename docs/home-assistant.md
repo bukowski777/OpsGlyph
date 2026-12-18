@@ -32,7 +32,9 @@ The standard loopback endpoint rotates its private seven-day DEMO certificate wh
 
 Select **Configuration → profile → live**, supply the approved sockets and restart OpsGlyph to add or test the corresponding endpoints from **Sources**. Version 0.4.1 adds optional GitHub Actions collection for Delivery. See [LIVE source configuration](sources.md#home-assistant).
 
-The grouped LIVE snapshot carries source details since version 0.4.2. Assign checks and workflows to their projects in the dashboard. With the 0.4.3 terminal, choose a row in **Projects** to open its Overview. Infra, Delivery and Events keep the selected project. Use the project name to switch projects, **&lt; Projects** to return home, or **System overview** on the home screen for the saved aggregate.
+The [0.4.3 app](https://github.com/bukowski777/OpsGlyph/releases/tag/v0.4.3) reports `0.4.3`. Its matching terminal displays `0.4.3-rc.3` in **Device** because the release kept the tested RC3 build unchanged.
+
+The grouped LIVE snapshot carries source details since version 0.4.2. Assign checks and workflows to their projects in the dashboard. Choose a row in **Projects** to open its Overview. Infra, Delivery and Events keep the selected project. Use the project name to switch projects, **&lt; Projects** to return home, or **System overview** on the home screen for the saved aggregate.
 
 ## Authorize one LAN terminal
 
